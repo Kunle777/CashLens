@@ -1,0 +1,6 @@
+{
+  "name": "CashLens AI",
+  "description": "AI-powered financial intelligence platform for Nigerian small and medium-sized businesses. Your business finances, understood.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

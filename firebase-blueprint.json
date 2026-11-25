@@ -1,0 +1,640 @@
+{
+  "entities": {
+    "UserProfile": {
+      "title": "UserProfile",
+      "description": "Authenticated CashLens AI user profile with private email isolated to owner only.",
+      "type": "object",
+      "properties": {
+        "uid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "displayName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 120
+        },
+        "email": {
+          "type": "string",
+          "format": "email",
+          "maxLength": 254
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["uid", "displayName", "email", "createdAt", "updatedAt"]
+    },
+    "BusinessWorkspace": {
+      "title": "BusinessWorkspace",
+      "description": "Configurable Nigerian SME financial workspace and preferences.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "ownerId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "name": {
+          "type": "string",
+          "minLength": 2,
+          "maxLength": 140
+        },
+        "businessType": {
+          "type": "string",
+          "enum": [
+            "wholesale_distribution",
+            "retail_store",
+            "professional_services",
+            "hospitality_food",
+            "logistics_transport",
+            "agro_manufacturing"
+          ],
+          "maxLength": 40
+        },
+        "currency": {
+          "type": "string",
+          "enum": ["NGN", "USD", "GBP", "EUR"],
+          "maxLength": 6
+        },
+        "openingCashBalance": {
+          "type": "number"
+        },
+        "reportingPeriod": {
+          "type": "string",
+          "enum": ["30d", "this_month", "last_month", "90d", "ytd", "all"],
+          "maxLength": 20
+        },
+        "ownedAccounts": {
+          "type": "array"
+        },
+        "lowCashThreshold": {
+          "type": "number"
+        },
+        "paymentTermsDays": {
+          "type": "integer"
+        },
+        "fiscalYearStartMonth": {
+          "type": "integer"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "id",
+        "ownerId",
+        "name",
+        "businessType",
+        "currency",
+        "openingCashBalance",
+        "reportingPeriod",
+        "ownedAccounts",
+        "lowCashThreshold",
+        "paymentTermsDays",
+        "fiscalYearStartMonth",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "TransactionRecord": {
+      "title": "TransactionRecord",
+      "description": "Registered business financial ledger record (strictly excludes demo records).",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "businessId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "ownerId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "date": {
+          "type": "string",
+          "minLength": 10,
+          "maxLength": 10,
+          "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}$"
+        },
+        "description": {
+          "type": "string",
+          "maxLength": 300
+        },
+        "amount": {
+          "type": "number"
+        },
+        "type": {
+          "type": "string",
+          "enum": ["income", "expense"],
+          "maxLength": 16
+        },
+        "category": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 80
+        },
+        "paymentMethod": {
+          "type": "string",
+          "enum": ["Bank Transfer", "POS Terminal", "Cash", "Cheque", "Credit Invoice"],
+          "maxLength": 32
+        },
+        "account": {
+          "type": "string",
+          "maxLength": 80
+        },
+        "reference": {
+          "type": "string",
+          "maxLength": 64
+        },
+        "counterparty": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 140
+        },
+        "status": {
+          "type": "string",
+          "enum": ["valid", "settled", "voided", "deleted", "pending"],
+          "maxLength": 16
+        },
+        "source": {
+          "type": "string",
+          "enum": ["manual", "csv_import", "excel_import"],
+          "maxLength": 24
+        },
+        "notes": {
+          "type": "string",
+          "maxLength": 300
+        },
+        "isInternalTransfer": {
+          "type": "boolean"
+        },
+        "linkedInvoiceId": {
+          "type": "string",
+          "maxLength": 128
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "id",
+        "businessId",
+        "ownerId",
+        "date",
+        "description",
+        "amount",
+        "type",
+        "category",
+        "paymentMethod",
+        "account",
+        "reference",
+        "counterparty",
+        "status",
+        "source",
+        "notes",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "ReceivableRecord": {
+      "title": "ReceivableRecord",
+      "description": "Customer invoice receivable tracking invoice amount, payments received, and due date.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "businessId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "ownerId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "customerName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 140
+        },
+        "invoiceReference": {
+          "type": "string",
+          "maxLength": 64
+        },
+        "amount": {
+          "type": "number"
+        },
+        "amountPaid": {
+          "type": "number"
+        },
+        "dueDate": {
+          "type": "string",
+          "minLength": 10,
+          "maxLength": 10,
+          "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}$"
+        },
+        "status": {
+          "type": "string",
+          "enum": ["open", "partial", "paid", "overdue", "voided"],
+          "maxLength": 16
+        },
+        "notes": {
+          "type": "string",
+          "maxLength": 300
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "id",
+        "businessId",
+        "ownerId",
+        "customerName",
+        "invoiceReference",
+        "amount",
+        "amountPaid",
+        "dueDate",
+        "status",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "PayableRecord": {
+      "title": "PayableRecord",
+      "description": "Supplier bill payable tracking invoice amount, payments made, and due date.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "businessId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "ownerId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "supplierName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 140
+        },
+        "invoiceReference": {
+          "type": "string",
+          "maxLength": 64
+        },
+        "amount": {
+          "type": "number"
+        },
+        "amountPaid": {
+          "type": "number"
+        },
+        "dueDate": {
+          "type": "string",
+          "minLength": 10,
+          "maxLength": 10,
+          "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}$"
+        },
+        "status": {
+          "type": "string",
+          "enum": ["open", "partial", "paid", "overdue", "voided"],
+          "maxLength": 16
+        },
+        "category": {
+          "type": "string",
+          "maxLength": 80
+        },
+        "notes": {
+          "type": "string",
+          "maxLength": 300
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "id",
+        "businessId",
+        "ownerId",
+        "supplierName",
+        "invoiceReference",
+        "amount",
+        "amountPaid",
+        "dueDate",
+        "status",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "ScenarioSimulation": {
+      "title": "ScenarioSimulation",
+      "description": "Saved cash impact scenario configuration for a business workspace.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "businessId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "ownerId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "name": {
+          "type": "string",
+          "minLength": 2,
+          "maxLength": 120
+        },
+        "scenarioType": {
+          "type": "string",
+          "enum": ["stock_purchase", "large_expense", "delayed_receivable", "opex_change"],
+          "maxLength": 32
+        },
+        "amount": {
+          "type": "number"
+        },
+        "delayDays": {
+          "type": "integer"
+        },
+        "percentChange": {
+          "type": "number"
+        },
+        "notes": {
+          "type": "string",
+          "maxLength": 300
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "id",
+        "businessId",
+        "ownerId",
+        "name",
+        "scenarioType",
+        "amount",
+        "delayDays",
+        "percentChange",
+        "notes",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "ImportBatchRecord": {
+      "title": "ImportBatchRecord",
+      "description": "Protected audit record of uploaded CSV or Excel statement batches for duplicate-file prevention.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "businessId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "ownerId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "batchId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "fileHash": {
+          "type": "string",
+          "minLength": 8,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "fileName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 160
+        },
+        "source": {
+          "type": "string",
+          "enum": ["csv_import", "excel_import"],
+          "maxLength": 24
+        },
+        "importedAt": {
+          "type": "string",
+          "minLength": 10,
+          "maxLength": 40
+        },
+        "totalRowsParsed": {
+          "type": "integer"
+        },
+        "savedCount": {
+          "type": "integer"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "id",
+        "businessId",
+        "ownerId",
+        "batchId",
+        "fileHash",
+        "fileName",
+        "source",
+        "importedAt",
+        "totalRowsParsed",
+        "savedCount",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "ReconciliationRecordDoc": {
+      "title": "ReconciliationRecordDoc",
+      "description": "Protected record linking or rejecting a suggested bank/POS import match against a manual entry.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "businessId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "ownerId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "importedTxId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "matchedTxId": {
+          "type": "string",
+          "maxLength": 128
+        },
+        "status": {
+          "type": "string",
+          "enum": ["confirmed", "rejected"],
+          "maxLength": 16
+        },
+        "voidedDuplicateTxId": {
+          "type": "string",
+          "maxLength": 128
+        },
+        "confirmedAt": {
+          "type": "string",
+          "minLength": 10,
+          "maxLength": 40
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "id",
+        "businessId",
+        "ownerId",
+        "importedTxId",
+        "status",
+        "confirmedAt",
+        "createdAt",
+        "updatedAt"
+      ]
+    }
+  },
+  "firestore": {
+    "/users/{userId}": {
+      "schema": { "$ref": "#/entities/UserProfile" },
+      "description": "Owner-isolated user profile document."
+    },
+    "/businesses/{businessId}": {
+      "schema": { "$ref": "#/entities/BusinessWorkspace" },
+      "description": "Business workspace configuration owned by an authenticated user."
+    },
+    "/businesses/{businessId}/transactions/{transactionId}": {
+      "schema": { "$ref": "#/entities/TransactionRecord" },
+      "description": "Transaction ledger records belonging to a business workspace."
+    },
+    "/businesses/{businessId}/receivables/{receivableId}": {
+      "schema": { "$ref": "#/entities/ReceivableRecord" },
+      "description": "Customer invoice receivables belonging to a business workspace."
+    },
+    "/businesses/{businessId}/payables/{payableId}": {
+      "schema": { "$ref": "#/entities/PayableRecord" },
+      "description": "Supplier invoice payables belonging to a business workspace."
+    },
+    "/businesses/{businessId}/scenarios/{scenarioId}": {
+      "schema": { "$ref": "#/entities/ScenarioSimulation" },
+      "description": "Saved cash impact scenario simulations belonging to a business workspace."
+    },
+    "/businesses/{businessId}/importBatches/{batchId}": {
+      "schema": { "$ref": "#/entities/ImportBatchRecord" },
+      "description": "Uploaded CSV/Excel import batch records belonging to a business workspace."
+    },
+    "/businesses/{businessId}/reconciliations/{reconciliationId}": {
+      "schema": { "$ref": "#/entities/ReconciliationRecordDoc" },
+      "description": "Bank/POS reconciliation decisions belonging to a business workspace."
+    }
+  }
+}

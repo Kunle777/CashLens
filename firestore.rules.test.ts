@@ -1,0 +1,98 @@
+/**
+ * Security Rule Verification Specification ("Dirty Dozen" Payloads)
+ * Designed for Firebase Emulator Suite (@firebase/rules-unit-testing).
+ */
+export const dirtyDozenPayloads = [
+  {
+    name: '1. Unauthenticated Write',
+    auth: null,
+    path: '/businesses/biz1/transactions/tx1',
+    operation: 'create',
+    expected: 'PERMISSION_DENIED',
+  },
+  {
+    name: '2. Unverified Email Spoof',
+    auth: { uid: 'user1', email_verified: false },
+    path: '/businesses/biz1',
+    operation: 'create',
+    expected: 'PERMISSION_DENIED',
+  },
+  {
+    name: '3. Identity Spoofing on Create',
+    auth: { uid: 'attacker', email_verified: true },
+    path: '/businesses/biz1/transactions/tx1',
+    payload: { ownerId: 'victim', businessId: 'biz1' },
+    operation: 'create',
+    expected: 'PERMISSION_DENIED',
+  },
+  {
+    name: '4. Cross-Tenant Read (Import Batch)',
+    auth: { uid: 'attacker', email_verified: true },
+    path: '/businesses/victim_biz/importBatches/batch1',
+    operation: 'get',
+    expected: 'PERMISSION_DENIED',
+  },
+  {
+    name: '5. Blanket List Scraping',
+    auth: { uid: 'attacker', email_verified: true },
+    path: '/businesses',
+    query: 'unfiltered',
+    operation: 'list',
+    expected: 'PERMISSION_DENIED',
+  },
+  {
+    name: '6. Shadow Field Injection',
+    auth: { uid: 'user1', email_verified: true },
+    path: '/businesses/biz1/transactions/tx1',
+    payload: { isAdminApproved: true },
+    operation: 'create',
+    expected: 'PERMISSION_DENIED',
+  },
+  {
+    name: '7. ID Poisoning',
+    auth: { uid: 'user1', email_verified: true },
+    path: `/businesses/biz1/transactions/${'a'.repeat(200)}`,
+    operation: 'create',
+    expected: 'PERMISSION_DENIED',
+  },
+  {
+    name: '8. Immutable Field Tampering',
+    auth: { uid: 'user1', email_verified: true },
+    path: '/businesses/biz1/transactions/tx1',
+    payload: { ownerId: 'other_user' },
+    operation: 'update',
+    expected: 'PERMISSION_DENIED',
+  },
+  {
+    name: '9. Client Timestamp Forgery',
+    auth: { uid: 'user1', email_verified: true },
+    path: '/businesses/biz1',
+    payload: { createdAt: '2020-01-01T00:00:00Z' },
+    operation: 'create',
+    expected: 'PERMISSION_DENIED',
+  },
+  {
+    name: '10. Negative or Zero Amount Injection',
+    auth: { uid: 'user1', email_verified: true },
+    path: '/businesses/biz1/transactions/tx1',
+    payload: { amount: -50000 },
+    operation: 'create',
+    expected: 'PERMISSION_DENIED',
+  },
+  {
+    name: '11. Demo Data Mixed Into Registered Business',
+    auth: { uid: 'user1', email_verified: true },
+    path: '/businesses/biz1/transactions/tx1',
+    payload: { source: 'demo', businessId: 'biz1' },
+    operation: 'create',
+    expected: 'PERMISSION_DENIED',
+  },
+  {
+    name: '12. Cross-Business Mismatch / Orphan Subcollection Write',
+    auth: { uid: 'user1', email_verified: true },
+    path: '/businesses/biz1/reconciliations/rec1',
+    payload: { businessId: 'biz2', ownerId: 'user1' },
+    operation: 'create',
+    expected: 'PERMISSION_DENIED',
+  },
+];

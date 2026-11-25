@@ -1,0 +1,479 @@
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // Global safety net: deny everything by default
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // --- Global Hardened Primitives ---
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isVerifiedUser() {
+      return isSignedIn() && request.auth.token.email_verified == true;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function isRegisteredBusinessId(id) {
+      return isValidId(id)
+        && id != 'demo-zaria-wholesale'
+        && !id.matches('^local-preview-.*');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isOwner(ownerId) {
+      return isSignedIn() && request.auth.uid == ownerId;
+    }
+
+    function isBusinessOwner(businessId) {
+      return isSignedIn()
+        && isRegisteredBusinessId(businessId)
+        && exists(/databases/$(database)/documents/businesses/$(businessId))
+        && get(/databases/$(database)/documents/businesses/$(businessId)).data.ownerId == request.auth.uid;
+    }
+
+    // --- Validation Blueprints ---
+    function isValidUserProfile(data, userId) {
+      return data.keys().hasAll(['uid', 'displayName', 'email', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['uid', 'displayName', 'email', 'createdAt', 'updatedAt'])
+        && data.uid is string
+        && data.uid == userId
+        && data.uid == request.auth.uid
+        && isValidId(data.uid)
+        && data.displayName is string && data.displayName.size() >= 1 && data.displayName.size() <= 120
+        && data.email is string && data.email.size() >= 3 && data.email.size() <= 254
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidBusiness(data, businessId) {
+      return data.keys().hasAll([
+          'id', 'ownerId', 'name', 'businessType', 'currency',
+          'openingCashBalance', 'reportingPeriod', 'ownedAccounts', 'lowCashThreshold',
+          'paymentTermsDays', 'fiscalYearStartMonth', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'id', 'ownerId', 'name', 'businessType', 'currency',
+          'openingCashBalance', 'reportingPeriod', 'ownedAccounts', 'lowCashThreshold',
+          'paymentTermsDays', 'fiscalYearStartMonth', 'createdAt', 'updatedAt'
+        ])
+        && data.id is string && data.id == businessId && isRegisteredBusinessId(data.id)
+        && data.ownerId is string && data.ownerId == request.auth.uid && isValidId(data.ownerId)
+        && data.name is string && data.name.size() >= 2 && data.name.size() <= 140
+        && data.businessType in [
+          'wholesale_distribution', 'retail_store', 'professional_services',
+          'hospitality_food', 'logistics_transport', 'agro_manufacturing'
+        ]
+        && data.currency in ['NGN', 'USD', 'GBP', 'EUR']
+        && (data.openingCashBalance is int || data.openingCashBalance is float)
+        && data.openingCashBalance >= 0 && data.openingCashBalance <= 100000000000
+        && data.reportingPeriod in ['30d', 'this_month', 'last_month', '90d', 'ytd', 'all']
+        && data.ownedAccounts is list && data.ownedAccounts.size() <= 20
+        && (data.ownedAccounts.size() == 0 || (data.ownedAccounts[0] is string && data.ownedAccounts[0].size() <= 80))
+        && (data.lowCashThreshold is int || data.lowCashThreshold is float)
+        && data.lowCashThreshold >= 0 && data.lowCashThreshold <= 100000000000
+        && data.paymentTermsDays is int && data.paymentTermsDays >= 0 && data.paymentTermsDays <= 365
+        && data.fiscalYearStartMonth is int && data.fiscalYearStartMonth >= 1 && data.fiscalYearStartMonth <= 12
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidTransaction(data, businessId, transactionId) {
+      return data.keys().hasAll([
+          'id', 'businessId', 'ownerId', 'date', 'description', 'amount', 'type',
+          'category', 'paymentMethod', 'account', 'reference', 'counterparty',
+          'status', 'source', 'notes', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'id', 'businessId', 'ownerId', 'date', 'description', 'amount', 'type',
+          'category', 'paymentMethod', 'account', 'reference', 'counterparty',
+          'status', 'source', 'notes', 'isInternalTransfer', 'linkedInvoiceId',
+          'createdAt', 'updatedAt'
+        ])
+        && data.id is string && data.id == transactionId && isValidId(data.id)
+        && data.businessId is string && data.businessId == businessId && isRegisteredBusinessId(data.businessId)
+        && data.ownerId is string && data.ownerId == request.auth.uid && isValidId(data.ownerId)
+        && data.date is string && data.date.size() == 10 && data.date.matches('^[0-9]{4}-[0-9]{2}-[0-9]{2}$')
+        && data.description is string && data.description.size() <= 300
+        && (data.amount is int || data.amount is float) && data.amount > 0 && data.amount <= 100000000000
+        && data.type in ['income', 'expense']
+        && data.category is string && data.category.size() >= 1 && data.category.size() <= 80
+        && data.paymentMethod in ['Bank Transfer', 'POS Terminal', 'Cash', 'Cheque', 'Credit Invoice']
+        && data.account is string && data.account.size() <= 80
+        && data.reference is string && data.reference.size() <= 64
+        && data.counterparty is string && data.counterparty.size() >= 1 && data.counterparty.size() <= 140
+        && data.status in ['valid', 'settled', 'voided', 'deleted', 'pending']
+        && data.source in ['manual', 'csv_import', 'excel_import']
+        && data.notes is string && data.notes.size() <= 300
+        && (!('isInternalTransfer' in data) || data.isInternalTransfer is bool)
+        && (!('linkedInvoiceId' in data) || data.linkedInvoiceId == null || (data.linkedInvoiceId is string && data.linkedInvoiceId.size() <= 128))
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidReceivable(data, businessId, receivableId) {
+      return data.keys().hasAll([
+          'id', 'businessId', 'ownerId', 'customerName', 'invoiceReference',
+          'amount', 'amountPaid', 'dueDate', 'status', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'id', 'businessId', 'ownerId', 'customerName', 'invoiceReference',
+          'amount', 'amountPaid', 'dueDate', 'status', 'notes', 'createdAt', 'updatedAt'
+        ])
+        && data.id is string && data.id == receivableId && isValidId(data.id)
+        && data.businessId is string && data.businessId == businessId && isRegisteredBusinessId(data.businessId)
+        && data.ownerId is string && data.ownerId == request.auth.uid && isValidId(data.ownerId)
+        && data.customerName is string && data.customerName.size() >= 1 && data.customerName.size() <= 140
+        && data.invoiceReference is string && data.invoiceReference.size() <= 64
+        && (data.amount is int || data.amount is float) && data.amount > 0 && data.amount <= 100000000000
+        && (data.amountPaid is int || data.amountPaid is float) && data.amountPaid >= 0 && data.amountPaid <= data.amount
+        && data.dueDate is string && data.dueDate.size() == 10 && data.dueDate.matches('^[0-9]{4}-[0-9]{2}-[0-9]{2}$')
+        && data.status in ['open', 'partial', 'paid', 'overdue', 'voided']
+        && (!('notes' in data) || (data.notes is string && data.notes.size() <= 300))
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidPayable(data, businessId, payableId) {
+      return data.keys().hasAll([
+          'id', 'businessId', 'ownerId', 'supplierName', 'invoiceReference',
+          'amount', 'amountPaid', 'dueDate', 'status', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'id', 'businessId', 'ownerId', 'supplierName', 'invoiceReference',
+          'amount', 'amountPaid', 'dueDate', 'status', 'category', 'notes', 'createdAt', 'updatedAt'
+        ])
+        && data.id is string && data.id == payableId && isValidId(data.id)
+        && data.businessId is string && data.businessId == businessId && isRegisteredBusinessId(data.businessId)
+        && data.ownerId is string && data.ownerId == request.auth.uid && isValidId(data.ownerId)
+        && data.supplierName is string && data.supplierName.size() >= 1 && data.supplierName.size() <= 140
+        && data.invoiceReference is string && data.invoiceReference.size() <= 64
+        && (data.amount is int || data.amount is float) && data.amount > 0 && data.amount <= 100000000000
+        && (data.amountPaid is int || data.amountPaid is float) && data.amountPaid >= 0 && data.amountPaid <= data.amount
+        && data.dueDate is string && data.dueDate.size() == 10 && data.dueDate.matches('^[0-9]{4}-[0-9]{2}-[0-9]{2}$')
+        && data.status in ['open', 'partial', 'paid', 'overdue', 'voided']
+        && (!('category' in data) || (data.category is string && data.category.size() <= 80))
+        && (!('notes' in data) || (data.notes is string && data.notes.size() <= 300))
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidScenario(data, businessId, scenarioId) {
+      return data.keys().hasAll([
+          'id', 'businessId', 'ownerId', 'name', 'scenarioType',
+          'amount', 'delayDays', 'percentChange', 'notes', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'id', 'businessId', 'ownerId', 'name', 'scenarioType',
+          'amount', 'delayDays', 'percentChange', 'notes', 'createdAt', 'updatedAt'
+        ])
+        && data.id is string && data.id == scenarioId && isValidId(data.id)
+        && data.businessId is string && data.businessId == businessId && isRegisteredBusinessId(data.businessId)
+        && data.ownerId is string && data.ownerId == request.auth.uid && isValidId(data.ownerId)
+        && data.name is string && data.name.size() >= 2 && data.name.size() <= 120
+        && data.scenarioType in ['stock_purchase', 'large_expense', 'delayed_receivable', 'opex_change']
+        && (data.amount is int || data.amount is float) && data.amount >= 0 && data.amount <= 100000000000
+        && data.delayDays is int && data.delayDays >= 0 && data.delayDays <= 365
+        && (data.percentChange is int || data.percentChange is float) && data.percentChange >= -100 && data.percentChange <= 500
+        && data.notes is string && data.notes.size() <= 300
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidImportBatch(data, businessId, batchDocId) {
+      return data.keys().hasAll([
+          'id', 'businessId', 'ownerId', 'batchId', 'fileHash',
+          'fileName', 'source', 'importedAt', 'totalRowsParsed', 'savedCount',
+          'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'id', 'businessId', 'ownerId', 'batchId', 'fileHash',
+          'fileName', 'source', 'importedAt', 'totalRowsParsed', 'savedCount',
+          'createdAt', 'updatedAt'
+        ])
+        && data.id is string && data.id == batchDocId && isValidId(data.id)
+        && data.batchId is string && data.batchId == batchDocId && isValidId(data.batchId)
+        && data.businessId is string && data.businessId == businessId && isRegisteredBusinessId(data.businessId)
+        && data.ownerId is string && data.ownerId == request.auth.uid && isValidId(data.ownerId)
+        && data.fileHash is string && data.fileHash.size() >= 8 && data.fileHash.size() <= 128 && isValidId(data.fileHash)
+        && data.fileName is string && data.fileName.size() >= 1 && data.fileName.size() <= 160
+        && data.source in ['csv_import', 'excel_import']
+        && data.importedAt is string && data.importedAt.size() >= 10 && data.importedAt.size() <= 40
+        && data.totalRowsParsed is int && data.totalRowsParsed >= 0 && data.totalRowsParsed <= 5000
+        && data.savedCount is int && data.savedCount >= 0 && data.savedCount <= 5000
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidReconciliation(data, businessId, reconciliationId) {
+      return data.keys().hasAll([
+          'id', 'businessId', 'ownerId', 'importedTxId', 'status',
+          'confirmedAt', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'id', 'businessId', 'ownerId', 'importedTxId', 'matchedTxId',
+          'status', 'voidedDuplicateTxId', 'confirmedAt', 'createdAt', 'updatedAt'
+        ])
+        && data.id is string && data.id == reconciliationId && isValidId(data.id)
+        && data.businessId is string && data.businessId == businessId && isRegisteredBusinessId(data.businessId)
+        && data.ownerId is string && data.ownerId == request.auth.uid && isValidId(data.ownerId)
+        && data.importedTxId is string && isValidId(data.importedTxId)
+        && (!('matchedTxId' in data) || data.matchedTxId == null || isValidId(data.matchedTxId))
+        && data.status in ['confirmed', 'rejected']
+        && (!('voidedDuplicateTxId' in data) || data.voidedDuplicateTxId == null || isValidId(data.voidedDuplicateTxId))
+        && data.confirmedAt is string && data.confirmedAt.size() >= 10 && data.confirmedAt.size() <= 40
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    // --- Collection Rules ---
+
+    match /users/{userId} {
+      allow get: if isValidId(userId) && isOwner(userId);
+      allow list: if false;
+      allow create: if isVerifiedUser()
+        && isValidId(userId)
+        && isValidUserProfile(incoming(), userId)
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isVerifiedUser()
+        && isValidId(userId)
+        && isOwner(userId)
+        && isValidUserProfile(incoming(), userId)
+        && incoming().uid == existing().uid
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'email', 'updatedAt']);
+      allow delete: if false;
+    }
+
+    match /businesses/{businessId} {
+      allow get: if isRegisteredBusinessId(businessId) && isOwner(existing().ownerId);
+      allow list: if isSignedIn() && resource.data.ownerId == request.auth.uid;
+      allow create: if isVerifiedUser()
+        && isRegisteredBusinessId(businessId)
+        && isValidBusiness(incoming(), businessId)
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isVerifiedUser()
+        && isRegisteredBusinessId(businessId)
+        && isOwner(existing().ownerId)
+        && isValidBusiness(incoming(), businessId)
+        && incoming().id == existing().id
+        && incoming().ownerId == existing().ownerId
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly([
+          'name', 'businessType', 'currency', 'openingCashBalance',
+          'reportingPeriod', 'ownedAccounts', 'lowCashThreshold',
+          'paymentTermsDays', 'fiscalYearStartMonth', 'updatedAt'
+        ]);
+      allow delete: if isVerifiedUser() && isRegisteredBusinessId(businessId) && isOwner(existing().ownerId);
+
+      match /transactions/{transactionId} {
+        allow get: if isRegisteredBusinessId(businessId) && isValidId(transactionId)
+          && isOwner(existing().ownerId)
+          && isBusinessOwner(businessId);
+        allow list: if isSignedIn() && resource.data.ownerId == request.auth.uid;
+        allow create: if isVerifiedUser()
+          && isRegisteredBusinessId(businessId)
+          && isValidId(transactionId)
+          && isValidTransaction(incoming(), businessId, transactionId)
+          && incoming().createdAt == request.time
+          && incoming().updatedAt == request.time
+          && isBusinessOwner(businessId);
+        allow update: if isVerifiedUser()
+          && isRegisteredBusinessId(businessId)
+          && isValidId(transactionId)
+          && isOwner(existing().ownerId)
+          && isValidTransaction(incoming(), businessId, transactionId)
+          && incoming().id == existing().id
+          && incoming().businessId == existing().businessId
+          && incoming().ownerId == existing().ownerId
+          && incoming().createdAt == existing().createdAt
+          && incoming().updatedAt == request.time
+          && isBusinessOwner(businessId)
+          && incoming().diff(existing()).affectedKeys().hasOnly([
+            'date', 'description', 'amount', 'type', 'category',
+            'paymentMethod', 'account', 'reference', 'counterparty',
+            'status', 'source', 'notes', 'isInternalTransfer',
+            'linkedInvoiceId', 'updatedAt'
+          ]);
+        allow delete: if isVerifiedUser()
+          && isRegisteredBusinessId(businessId)
+          && isValidId(transactionId)
+          && isOwner(existing().ownerId)
+          && isBusinessOwner(businessId);
+      }
+
+      match /receivables/{receivableId} {
+        allow get: if isRegisteredBusinessId(businessId) && isValidId(receivableId)
+          && isOwner(existing().ownerId)
+          && isBusinessOwner(businessId);
+        allow list: if isSignedIn() && resource.data.ownerId == request.auth.uid;
+        allow create: if isVerifiedUser()
+          && isRegisteredBusinessId(businessId)
+          && isValidId(receivableId)
+          && isValidReceivable(incoming(), businessId, receivableId)
+          && incoming().createdAt == request.time
+          && incoming().updatedAt == request.time
+          && isBusinessOwner(businessId);
+        allow update: if isVerifiedUser()
+          && isRegisteredBusinessId(businessId)
+          && isValidId(receivableId)
+          && isOwner(existing().ownerId)
+          && isValidReceivable(incoming(), businessId, receivableId)
+          && incoming().id == existing().id
+          && incoming().businessId == existing().businessId
+          && incoming().ownerId == existing().ownerId
+          && incoming().createdAt == existing().createdAt
+          && incoming().updatedAt == request.time
+          && isBusinessOwner(businessId)
+          && incoming().diff(existing()).affectedKeys().hasOnly([
+            'customerName', 'invoiceReference', 'amount', 'amountPaid',
+            'dueDate', 'status', 'notes', 'updatedAt'
+          ]);
+        allow delete: if isVerifiedUser()
+          && isRegisteredBusinessId(businessId)
+          && isValidId(receivableId)
+          && isOwner(existing().ownerId)
+          && isBusinessOwner(businessId);
+      }
+
+      match /payables/{payableId} {
+        allow get: if isRegisteredBusinessId(businessId) && isValidId(payableId)
+          && isOwner(existing().ownerId)
+          && isBusinessOwner(businessId);
+        allow list: if isSignedIn() && resource.data.ownerId == request.auth.uid;
+        allow create: if isVerifiedUser()
+          && isRegisteredBusinessId(businessId)
+          && isValidId(payableId)
+          && isValidPayable(incoming(), businessId, payableId)
+          && incoming().createdAt == request.time
+          && incoming().updatedAt == request.time
+          && isBusinessOwner(businessId);
+        allow update: if isVerifiedUser()
+          && isRegisteredBusinessId(businessId)
+          && isValidId(payableId)
+          && isOwner(existing().ownerId)
+          && isValidPayable(incoming(), businessId, payableId)
+          && incoming().id == existing().id
+          && incoming().businessId == existing().businessId
+          && incoming().ownerId == existing().ownerId
+          && incoming().createdAt == existing().createdAt
+          && incoming().updatedAt == request.time
+          && isBusinessOwner(businessId)
+          && incoming().diff(existing()).affectedKeys().hasOnly([
+            'supplierName', 'invoiceReference', 'amount', 'amountPaid',
+            'dueDate', 'status', 'category', 'notes', 'updatedAt'
+          ]);
+        allow delete: if isVerifiedUser()
+          && isRegisteredBusinessId(businessId)
+          && isValidId(payableId)
+          && isOwner(existing().ownerId)
+          && isBusinessOwner(businessId);
+      }
+
+      match /scenarios/{scenarioId} {
+        allow get: if isRegisteredBusinessId(businessId) && isValidId(scenarioId)
+          && isOwner(existing().ownerId)
+          && isBusinessOwner(businessId);
+        allow list: if isSignedIn() && resource.data.ownerId == request.auth.uid;
+        allow create: if isVerifiedUser()
+          && isRegisteredBusinessId(businessId)
+          && isValidId(scenarioId)
+          && isValidScenario(incoming(), businessId, scenarioId)
+          && incoming().createdAt == request.time
+          && incoming().updatedAt == request.time
+          && isBusinessOwner(businessId);
+        allow update: if isVerifiedUser()
+          && isRegisteredBusinessId(businessId)
+          && isValidId(scenarioId)
+          && isOwner(existing().ownerId)
+          && isValidScenario(incoming(), businessId, scenarioId)
+          && incoming().id == existing().id
+          && incoming().businessId == existing().businessId
+          && incoming().ownerId == existing().ownerId
+          && incoming().createdAt == existing().createdAt
+          && incoming().updatedAt == request.time
+          && isBusinessOwner(businessId)
+          && incoming().diff(existing()).affectedKeys().hasOnly([
+            'name', 'scenarioType', 'amount', 'delayDays', 'percentChange', 'notes', 'updatedAt'
+          ]);
+        allow delete: if isVerifiedUser()
+          && isRegisteredBusinessId(businessId)
+          && isValidId(scenarioId)
+          && isOwner(existing().ownerId)
+          && isBusinessOwner(businessId);
+      }
+
+      match /importBatches/{batchId} {
+        allow get: if isRegisteredBusinessId(businessId) && isValidId(batchId)
+          && isOwner(existing().ownerId)
+          && isBusinessOwner(businessId);
+        allow list: if isSignedIn() && resource.data.ownerId == request.auth.uid;
+        allow create: if isVerifiedUser()
+          && isRegisteredBusinessId(businessId)
+          && isValidId(batchId)
+          && isValidImportBatch(incoming(), businessId, batchId)
+          && incoming().createdAt == request.time
+          && incoming().updatedAt == request.time
+          && isBusinessOwner(businessId);
+        allow update: if false;
+        allow delete: if isVerifiedUser()
+          && isRegisteredBusinessId(businessId)
+          && isValidId(batchId)
+          && isOwner(existing().ownerId)
+          && isBusinessOwner(businessId);
+      }
+
+      match /reconciliations/{reconciliationId} {
+        allow get: if isRegisteredBusinessId(businessId) && isValidId(reconciliationId)
+          && isOwner(existing().ownerId)
+          && isBusinessOwner(businessId);
+        allow list: if isSignedIn() && resource.data.ownerId == request.auth.uid;
+        allow create: if isVerifiedUser()
+          && isRegisteredBusinessId(businessId)
+          && isValidId(reconciliationId)
+          && isValidReconciliation(incoming(), businessId, reconciliationId)
+          && incoming().createdAt == request.time
+          && incoming().updatedAt == request.time
+          && isBusinessOwner(businessId);
+        allow update: if isVerifiedUser()
+          && isRegisteredBusinessId(businessId)
+          && isValidId(reconciliationId)
+          && isOwner(existing().ownerId)
+          && isValidReconciliation(incoming(), businessId, reconciliationId)
+          && incoming().id == existing().id
+          && incoming().businessId == existing().businessId
+          && incoming().ownerId == existing().ownerId
+          && incoming().importedTxId == existing().importedTxId
+          && incoming().createdAt == existing().createdAt
+          && incoming().updatedAt == request.time
+          && isBusinessOwner(businessId)
+          && incoming().diff(existing()).affectedKeys().hasOnly([
+            'matchedTxId', 'status', 'voidedDuplicateTxId', 'confirmedAt', 'updatedAt'
+          ]);
+        allow delete: if isVerifiedUser()
+          && isRegisteredBusinessId(businessId)
+          && isValidId(reconciliationId)
+          && isOwner(existing().ownerId)
+          && isBusinessOwner(businessId);
+      }
+    }
+  }
+}
