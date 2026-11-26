@@ -74,15 +74,31 @@ export interface VerifiedFirebaseToken {
 }
 
 function loadFirebaseConfig(): FirebaseClientConfig {
-  try {
-    const configPath = path.resolve(__dirname, '../../firebase-applet-config.json');
-    if (fs.existsSync(configPath)) {
-      return JSON.parse(fs.readFileSync(configPath, 'utf8')) as FirebaseClientConfig;
+  let fileConfig: FirebaseClientConfig = {};
+  const candidates = [
+    path.resolve(process.cwd(), 'firebase-applet-config.json'),
+    path.resolve(__dirname, '../../firebase-applet-config.json'),
+    path.resolve(__dirname, '../firebase-applet-config.json'),
+    path.resolve(__dirname, 'firebase-applet-config.json'),
+  ];
+
+  for (const configPath of candidates) {
+    try {
+      if (fs.existsSync(configPath)) {
+        fileConfig = JSON.parse(fs.readFileSync(configPath, 'utf8')) as FirebaseClientConfig;
+        break;
+      }
+    } catch {
+      // Try next candidate path
     }
-  } catch {
-    // Ignore missing/unreadable config in local non-cloud environments
   }
-  return {};
+
+  return {
+    projectId: process.env.FIREBASE_PROJECT_ID?.trim() || fileConfig.projectId,
+    firestoreDatabaseId:
+      process.env.FIREBASE_FIRESTORE_DATABASE_ID?.trim() || fileConfig.firestoreDatabaseId,
+    apiKey: process.env.FIREBASE_API_KEY?.trim() || fileConfig.apiKey,
+  };
 }
 
 function decodeJwtPayloadUnsafe(token: string): Record<string, unknown> | null {

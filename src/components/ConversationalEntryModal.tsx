@@ -20,7 +20,7 @@ import {
   validateFinancialEntryCandidate,
 } from '../engine';
 import { formatCurrency } from '../lib/finance';
-import { parseApiJsonResponse } from '../lib/apiClient';
+import { parseApiJsonResponse, resolveApiUrl } from '../lib/apiClient';
 import { getCurrentUserIdToken } from '../lib/firebase';
 import {
   BLUEPRINT_LIMITS,
@@ -217,8 +217,9 @@ export function ConversationalEntryModal({
         };
       }
 
-      const res = await fetch('/api/ai/extract-entry', {
+      const res = await fetch(resolveApiUrl('/api/ai/extract-entry'), {
         method: 'POST',
+        credentials: 'same-origin',
         headers,
         body: JSON.stringify(bodyPayload),
       });
@@ -393,18 +394,19 @@ export function ConversationalEntryModal({
   }
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/50 p-4">
-      <div className="bg-white border border-slate-200 rounded-xl w-full max-w-3xl max-h-[92vh] flex flex-col overflow-hidden">
+    <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/50 backdrop-blur-[1px] p-4">
+      <div className="bg-white border border-slate-200 rounded-xl w-full max-w-3xl max-h-[92vh] flex flex-col overflow-hidden shadow-xl">
         {/* Header */}
-        <div className="px-5 py-4 border-b border-slate-200 flex items-center justify-between shrink-0">
+        <div className="px-5 py-4 border-b border-slate-200/80 flex items-center justify-between shrink-0">
           <div className="flex items-center gap-2.5">
             <MessageSquarePlus className="w-5 h-5 text-emerald-700" />
             <div>
-              <h2 className="text-base font-semibold text-slate-900">
+              <h2 className="text-base font-semibold text-[#0F1E36]">
                 Conversational Financial Entry
               </h2>
               <p className="text-xs text-slate-500 mt-0.5">
-                Describe a receipt, payment, customer debt, or supplier bill in plain English — review and confirm before saving.
+                Describe a receipt, payment, customer debt, or supplier bill in plain English —
+                review and confirm before saving.
               </p>
             </div>
           </div>
@@ -430,7 +432,7 @@ export function ConversationalEntryModal({
           >
             <label
               htmlFor="conversational-entry-input"
-              className="block text-xs font-semibold text-slate-800"
+              className="block text-xs font-semibold text-[#0F1E36]"
             >
               What happened?
             </label>
@@ -442,12 +444,12 @@ export function ConversationalEntryModal({
                 onChange={(e) => setStatement(e.target.value)}
                 disabled={extracting}
                 placeholder='e.g. "I received ₦250,000 from Ade Stores today." or "Sunrise Supermarket still owes me ₦180,000."'
-                className="flex-1 px-3.5 py-2.5 text-sm border border-slate-200 rounded-lg focus:outline-none focus:ring-2 focus:ring-emerald-600"
+                className="flex-1 px-3.5 py-2.5 text-sm border border-slate-200 rounded-lg bg-[#F7F8F6]/50 focus:bg-white focus:outline-none focus:ring-2 focus:ring-emerald-600"
               />
               <button
                 type="submit"
                 disabled={extracting || !statement.trim()}
-                className="inline-flex items-center justify-center gap-1.5 px-4 py-2.5 text-xs font-semibold text-white bg-[#0F294A] hover:bg-slate-800 rounded-lg disabled:opacity-50 whitespace-nowrap shrink-0"
+                className="inline-flex items-center justify-center gap-1.5 px-4 py-2.5 text-xs font-semibold text-white bg-[#0F294A] hover:bg-[#17365E] rounded-lg disabled:opacity-50 whitespace-nowrap shrink-0"
               >
                 <Sparkles className="w-3.5 h-3.5" />
                 <span>{extracting ? 'Extracting...' : 'Extract Details'}</span>
@@ -456,7 +458,9 @@ export function ConversationalEntryModal({
 
             {/* Sample Prompts */}
             <div className="space-y-1.5">
-              <div className="text-[11px] font-medium text-slate-500">Try an example statement:</div>
+              <div className="text-[11px] font-medium text-slate-500">
+                Try an example statement:
+              </div>
               <div className="flex flex-wrap gap-1.5">
                 {EXAMPLE_STATEMENTS.map((ex) => (
                   <button
@@ -467,7 +471,7 @@ export function ConversationalEntryModal({
                       setStatement(ex);
                       runExtraction(ex, false);
                     }}
-                    className="px-2.5 py-1.5 text-[11px] text-slate-700 bg-slate-50 hover:bg-slate-100 border border-slate-200 rounded-md text-left transition-colors disabled:opacity-50"
+                    className="px-2.5 py-1.5 text-[11px] text-slate-700 bg-[#F7F8F6] hover:bg-slate-100 border border-slate-200 rounded-md text-left transition-colors disabled:opacity-50"
                   >
                     {ex}
                   </button>
@@ -477,10 +481,11 @@ export function ConversationalEntryModal({
           </form>
 
           {extracting && (
-            <div className="p-4 bg-slate-50 border border-slate-200 rounded-xl flex items-center gap-2.5 text-xs text-slate-700">
+            <div className="p-4 bg-[#F7F8F6] border border-slate-200 rounded-xl flex items-center gap-2.5 text-xs text-slate-700">
               <RefreshCw className="w-4 h-4 animate-spin text-emerald-700 shrink-0" />
               <span>
-                Extracting fields and checking ledger rules (transaction vs receivable vs payable vs estimate)...
+                Extracting fields and checking ledger rules (transaction vs receivable vs payable
+                vs estimate)...
               </span>
             </div>
           )}

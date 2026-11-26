@@ -910,7 +910,7 @@ function CashLensApp() {
     !cloudError;
 
   return (
-    <div className="min-h-screen bg-slate-50 text-slate-900 flex">
+    <div className="min-h-screen bg-[#F7F8F6] text-[#0F1E36] flex">
       <Sidebar
         activeSection={activeSection}
         onSelectSection={setActiveSection}
@@ -945,15 +945,15 @@ function CashLensApp() {
           onExploreDemo={handleExploreDemo}
         />
 
-        {/* Clear Demonstration Data Notice (Strictly Isolated from Registered Accounts) */}
+        {/* Demonstration Mode Notice (Strictly Isolated from Registered Accounts) */}
         {activeSettings.isDemo && (
-          <div className="bg-amber-50/90 border-b border-amber-200 px-4 sm:px-6 py-2 flex flex-col sm:flex-row sm:items-center justify-between gap-2 text-xs text-amber-900">
+          <div className="bg-amber-50/75 border-b border-amber-200/80 px-4 sm:px-6 lg:px-8 py-2 flex flex-col sm:flex-row sm:items-center justify-between gap-2 text-xs text-amber-950">
             <div>
-              <strong>Explore Demo Business Active:</strong> You are viewing fictional NGN
-              demonstration records for <em>{activeSettings.name}</em>. Demo data stays isolated
-              and is never mixed with registered business accounts.
+              <strong className="font-semibold">Demo Workspace:</strong> Viewing fictional NGN
+              records for <em>{activeSettings.name}</em>. Demo records never mix with registered
+              accounts.
             </div>
-            <div className="flex items-center gap-3 shrink-0">
+            <div className="flex flex-wrap items-center gap-3 shrink-0">
               {user ? (
                 cloudBusinesses.length > 0 ? (
                   <button
@@ -977,7 +977,7 @@ function CashLensApp() {
                     }}
                     className="font-semibold text-[#0F294A] hover:underline whitespace-nowrap"
                   >
-                    Create Your Business Workspace
+                    Create Business Workspace
                   </button>
                 )
               ) : (
@@ -989,19 +989,22 @@ function CashLensApp() {
                   Sign In to Save Your Business
                 </button>
               )}
+              <span className="text-amber-400" aria-hidden="true">
+                ·
+              </span>
               <button
                 type="button"
                 onClick={() => setActiveSection('settings')}
                 className="font-semibold text-emerald-800 hover:underline whitespace-nowrap"
               >
-                Switch Industry / Start Clean
+                Start Clean Workspace
               </button>
             </div>
           </div>
         )}
 
         {authError && (
-          <div className="bg-red-50 border-b border-red-200 px-6 py-2 text-xs text-red-800 flex items-center justify-between gap-3">
+          <div className="bg-red-50 border-b border-red-200 px-4 sm:px-6 lg:px-8 py-2 text-xs text-red-800 flex items-center justify-between gap-3">
             <span>{authError}</span>
             <button
               type="button"
@@ -1014,7 +1017,7 @@ function CashLensApp() {
         )}
 
         {cloudError && workspaceMode === 'cloud' && (
-          <div className="bg-red-50 border-b border-red-200 px-6 py-2.5 text-xs text-red-800 flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+          <div className="bg-red-50 border-b border-red-200 px-4 sm:px-6 lg:px-8 py-2.5 text-xs text-red-800 flex flex-col sm:flex-row sm:items-center justify-between gap-2">
             <div className="flex items-center gap-2">
               <AlertCircle className="w-4 h-4 text-red-600 shrink-0" />
               <span>{cloudError}</span>
@@ -1026,7 +1029,7 @@ function CashLensApp() {
                   setCloudError(null);
                   setSyncNonce((n) => n + 1);
                 }}
-                className="inline-flex items-center gap-1 font-semibold text-[#0F294A] hover:underline"
+                className="inline-flex items-center gap-1 font-semibold text-[#0F294A] hover:underline whitespace-nowrap"
               >
                 <RefreshCw className="w-3.5 h-3.5" />
                 <span>Retry Sync</span>
@@ -1034,7 +1037,7 @@ function CashLensApp() {
               <button
                 type="button"
                 onClick={handleExploreDemo}
-                className="font-semibold text-emerald-800 hover:underline"
+                className="font-semibold text-emerald-800 hover:underline whitespace-nowrap"
               >
                 Explore Demo Instead
               </button>
@@ -1043,7 +1046,7 @@ function CashLensApp() {
         )}
 
         {actionError && (
-          <div className="bg-red-50 border-b border-red-200 px-6 py-2 text-xs text-red-800 flex items-center justify-between gap-3">
+          <div className="bg-red-50 border-b border-red-200 px-4 sm:px-6 lg:px-8 py-2 text-xs text-red-800 flex items-center justify-between gap-3">
             <span>{actionError}</span>
             <button
               type="button"
@@ -1055,11 +1058,11 @@ function CashLensApp() {
           </div>
         )}
 
-        <main className="flex-1 p-4 sm:p-6 lg:p-8 max-w-[1360px] w-full mx-auto">
+        <main className="flex-1 p-4 sm:p-6 lg:p-8 max-w-[1380px] w-full mx-auto">
           {isCloudLoading && !cloudError ? (
-            <div className="bg-white border border-slate-200 rounded-xl p-10 flex flex-col items-center justify-center text-center space-y-3 max-w-xl mx-auto mt-8">
+            <div className="bg-white border border-slate-200/90 shadow-[0_1px_2px_rgba(15,23,42,0.03)] rounded-xl p-10 flex flex-col items-center justify-center text-center space-y-3 max-w-xl mx-auto mt-8">
               <Loader2 className="w-7 h-7 animate-spin text-emerald-700" />
-              <h2 className="text-base font-semibold text-slate-900">
+              <h2 className="text-base font-semibold text-[#0F1E36]">
                 {authInitializing
                   ? 'Checking session...'
                   : 'Loading your protected business ledger...'}
@@ -1070,13 +1073,13 @@ function CashLensApp() {
               </p>
             </div>
           ) : isEmptyCloudAccount && activeSection !== 'settings' ? (
-            <div className="bg-white border border-slate-200 rounded-xl p-6 sm:p-8 max-w-xl mx-auto mt-6 space-y-5">
-              <div className="flex items-start gap-3">
-                <div className="p-2.5 bg-emerald-50 border border-emerald-200 rounded-lg text-emerald-700 shrink-0">
+            <div className="bg-white border border-slate-200/90 shadow-[0_1px_2px_rgba(15,23,42,0.03)] rounded-xl p-6 sm:p-8 max-w-xl mx-auto mt-6 space-y-5">
+              <div className="flex items-start gap-3.5 pb-4 border-b border-slate-100">
+                <div className="p-2.5 bg-emerald-50 border border-emerald-200/80 rounded-lg text-emerald-700 shrink-0">
                   <Building2 className="w-5 h-5" />
                 </div>
                 <div>
-                  <h1 className="text-lg font-bold text-slate-900">
+                  <h1 className="text-lg font-bold text-[#0F1E36]">
                     Set Up Your First Business Workspace
                   </h1>
                   <p className="text-xs text-slate-600 mt-1 leading-relaxed">
@@ -1102,7 +1105,7 @@ function CashLensApp() {
                     setCreatingOnboardingBiz(false);
                   }
                 }}
-                className="space-y-3.5"
+                className="space-y-4"
               >
                 <div>
                   <label
@@ -1149,7 +1152,7 @@ function CashLensApp() {
                   <button
                     type="submit"
                     disabled={creatingOnboardingBiz}
-                    className="flex-1 px-4 py-2.5 text-xs font-semibold text-white bg-[#0F294A] hover:bg-slate-800 rounded-lg disabled:opacity-50"
+                    className="flex-1 px-4 py-2.5 text-xs font-semibold text-white bg-[#0F294A] hover:bg-[#17365E] rounded-lg disabled:opacity-50 whitespace-nowrap"
                   >
                     {creatingOnboardingBiz
                       ? 'Creating Workspace...'
@@ -1158,7 +1161,7 @@ function CashLensApp() {
                   <button
                     type="button"
                     onClick={handleExploreDemo}
-                    className="px-4 py-2.5 text-xs font-medium text-slate-700 bg-white border border-slate-200 rounded-lg hover:bg-slate-50"
+                    className="px-4 py-2.5 text-xs font-medium text-slate-700 bg-white border border-slate-200 rounded-lg hover:bg-slate-50 whitespace-nowrap"
                   >
                     Explore Demo Business
                   </button>

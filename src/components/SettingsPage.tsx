@@ -140,21 +140,21 @@ export function SettingsPage({
   return (
     <div className="space-y-6 max-w-4xl">
       <div>
-        <h1 className="text-xl sm:text-2xl font-bold text-slate-900 tracking-tight">
+        <h1 className="text-xl sm:text-2xl font-bold text-[#0F1E36] tracking-tight">
           Business Settings
         </h1>
-        <p className="text-sm text-slate-500 mt-0.5">
+        <p className="text-xs sm:text-sm text-slate-500 mt-1">
           Configure your SME profile, sector category presets, opening cash balance, and alerts.
         </p>
       </div>
 
       <form
         onSubmit={handleSubmit}
-        className="bg-white border border-slate-200 rounded-xl p-6 space-y-5"
+        className="bg-white border border-slate-200/90 shadow-[0_1px_2px_rgba(15,23,42,0.03)] rounded-xl p-6 space-y-5"
       >
-        <div className="flex items-center justify-between pb-3 border-b border-slate-100">
+        <div className="flex items-center justify-between pb-3.5 border-b border-slate-100">
           <div>
-            <h2 className="text-sm font-semibold text-slate-900">Active Workspace Profile</h2>
+            <h2 className="text-sm font-semibold text-[#0F1E36]">Active Workspace Profile</h2>
             <p className="text-xs text-slate-500 mt-0.5">
               {settings.isDemo
                 ? 'You are editing the isolated Demo Business session. Demo changes are never mixed with registered accounts.'
@@ -164,9 +164,9 @@ export function SettingsPage({
             </p>
           </div>
           {savedBanner && (
-            <span className="flex items-center gap-1 text-xs font-medium text-emerald-700">
+            <span className="inline-flex items-center gap-1 text-xs font-semibold text-emerald-700 whitespace-nowrap shrink-0">
               <Check className="w-4 h-4" />
-              Saved
+              <span>Saved</span>
             </span>
           )}
         </div>
@@ -336,7 +336,7 @@ export function SettingsPage({
           <button
             type="submit"
             disabled={saving}
-            className="px-5 py-2 text-xs font-medium text-white bg-[#0F294A] rounded-lg hover:bg-slate-800 disabled:opacity-50"
+            className="px-5 py-2.5 text-xs font-semibold text-white bg-[#0F294A] rounded-lg hover:bg-[#17365E] disabled:opacity-50"
           >
             {saving ? 'Saving...' : 'Save Settings'}
           </button>
@@ -345,8 +345,8 @@ export function SettingsPage({
 
       {/* Switch Industry / Workspace Management */}
       <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
-        <div className="bg-white border border-slate-200 rounded-xl p-5 space-y-3">
-          <h2 className="text-sm font-semibold text-slate-900">
+        <div className="bg-white border border-slate-200/90 shadow-[0_1px_2px_rgba(15,23,42,0.03)] rounded-xl p-5 space-y-3">
+          <h2 className="text-sm font-semibold text-[#0F1E36]">
             Configure Another Business Sector
           </h2>
           <p className="text-xs text-slate-600 leading-relaxed">
@@ -398,16 +398,16 @@ export function SettingsPage({
                   setCreatingWorkspace(false);
                 }
               }}
-              className="w-full px-4 py-2 text-xs font-medium text-white bg-emerald-600 rounded-lg hover:bg-emerald-700 disabled:opacity-50"
+              className="w-full px-4 py-2.5 text-xs font-semibold text-white bg-emerald-700 rounded-lg hover:bg-emerald-800 disabled:opacity-50"
             >
               {creatingWorkspace ? 'Creating Workspace...' : 'Launch Clean SME Workspace'}
             </button>
           </div>
         </div>
 
-        <div className="bg-white border border-slate-200 rounded-xl p-5 space-y-3 flex flex-col justify-between">
+        <div className="bg-white border border-slate-200/90 shadow-[0_1px_2px_rgba(15,23,42,0.03)] rounded-xl p-5 space-y-3 flex flex-col justify-between">
           <div className="space-y-2">
-            <h2 className="text-sm font-semibold text-slate-900">
+            <h2 className="text-sm font-semibold text-[#0F1E36]">
               Isolated Demonstration Sandbox
             </h2>
             <p className="text-xs text-slate-600 leading-relaxed">
@@ -421,7 +421,7 @@ export function SettingsPage({
             <button
               type="button"
               onClick={onResetDemo}
-              className="w-full flex items-center justify-center gap-1.5 px-4 py-2 text-xs font-medium text-slate-700 bg-white border border-slate-200 rounded-lg hover:bg-slate-50"
+              className="w-full flex items-center justify-center gap-1.5 px-4 py-2.5 text-xs font-medium text-slate-700 bg-white border border-slate-200 rounded-lg hover:bg-slate-50"
             >
               <RotateCcw className="w-3.5 h-3.5" />
               <span>Explore / Reset Demo Business</span>

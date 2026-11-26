@@ -141,21 +141,22 @@ export function ReconciliationView({
   return (
     <div className="space-y-6">
       {/* Header */}
-      <div className="bg-white border border-slate-200 rounded-xl p-5 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+      <div className="bg-white border border-slate-200/90 shadow-[0_1px_2px_rgba(15,23,42,0.03)] rounded-xl p-5 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
         <div className="space-y-1">
-          <div className="flex items-center gap-2 text-sm font-semibold text-slate-900">
+          <div className="flex items-center gap-2 text-sm font-semibold text-[#0F1E36]">
             <GitCompareArrows className="w-4 h-4 text-[#0F294A]" />
-            <span>Bank & POS Statement Reconciliation</span>
+            <span>Bank &amp; POS Statement Reconciliation</span>
           </div>
           <p className="text-xs text-slate-600 leading-relaxed max-w-2xl">
-            Compare uploaded bank or POS transactions against manually entered sales and expense records.
-            Potential matches are surfaced as <strong>suggestions</strong> and are never confirmed automatically.
+            Compare uploaded bank or POS transactions against manually entered sales and expense
+            records. Potential matches are surfaced as <strong>suggestions</strong> and require your
+            explicit approval.
           </p>
         </div>
         <button
           type="button"
           onClick={onOpenImportModal}
-          className="flex items-center gap-1.5 px-3.5 py-2 text-xs font-medium text-white bg-[#0F294A] rounded-lg hover:bg-slate-800 whitespace-nowrap shrink-0 self-start sm:self-center"
+          className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold text-white bg-[#0F294A] rounded-lg hover:bg-[#17365E] whitespace-nowrap shrink-0 self-start sm:self-center"
         >
           <Upload className="w-3.5 h-3.5" />
           <span>Import Bank / POS Sheet</span>
@@ -164,36 +165,32 @@ export function ReconciliationView({
 
       {/* Summary Grid */}
       <div className="grid grid-cols-2 lg:grid-cols-4 gap-4">
-        <div className="bg-white border border-slate-200 rounded-xl p-4">
+        <div className="bg-white border border-slate-200/90 shadow-[0_1px_2px_rgba(15,23,42,0.03)] rounded-xl p-4">
           <div className="text-xs text-slate-500">Uploaded Bank / POS Rows</div>
-          <div className="text-2xl font-bold font-mono tabular-nums text-slate-900 mt-1">
+          <div className="text-2xl font-bold font-mono tabular-nums text-[#0F1E36] mt-1">
             {importedTxs.length}
           </div>
           <div className="text-[11px] text-slate-500 mt-1">
-            From CSV & Excel statement imports
+            From CSV &amp; Excel statement imports
           </div>
         </div>
-        <div className="bg-white border border-slate-200 rounded-xl p-4">
+        <div className="bg-white border border-slate-200/90 shadow-[0_1px_2px_rgba(15,23,42,0.03)] rounded-xl p-4">
           <div className="text-xs text-slate-500">Suggested Matches</div>
           <div className="text-2xl font-bold font-mono tabular-nums text-amber-700 mt-1">
             {suggestions.length}
           </div>
-          <div className="text-[11px] text-slate-500 mt-1">
-            Pending your explicit review
-          </div>
+          <div className="text-[11px] text-slate-500 mt-1">Pending your explicit review</div>
         </div>
-        <div className="bg-white border border-slate-200 rounded-xl p-4">
+        <div className="bg-white border border-slate-200/90 shadow-[0_1px_2px_rgba(15,23,42,0.03)] rounded-xl p-4">
           <div className="text-xs text-slate-500">Confirmed Reconciled</div>
           <div className="text-2xl font-bold font-mono tabular-nums text-emerald-700 mt-1">
             {confirmedCount}
           </div>
-          <div className="text-[11px] text-slate-500 mt-1">
-            Verified against manual ledger
-          </div>
+          <div className="text-[11px] text-slate-500 mt-1">Verified against manual ledger</div>
         </div>
-        <div className="bg-white border border-slate-200 rounded-xl p-4">
+        <div className="bg-white border border-slate-200/90 shadow-[0_1px_2px_rgba(15,23,42,0.03)] rounded-xl p-4">
           <div className="text-xs text-slate-500">Manual Ledger Entries</div>
-          <div className="text-2xl font-bold font-mono tabular-nums text-slate-900 mt-1">
+          <div className="text-2xl font-bold font-mono tabular-nums text-[#0F1E36] mt-1">
             {manualTxs.length}
           </div>
           <div className="text-[11px] text-slate-500 mt-1">
@@ -204,19 +201,19 @@ export function ReconciliationView({
 
       {/* Empty State */}
       {importedTxs.length === 0 ? (
-        <div className="bg-white border border-slate-200 rounded-xl p-10 text-center space-y-3">
+        <div className="bg-white border border-slate-200/90 shadow-[0_1px_2px_rgba(15,23,42,0.03)] rounded-xl p-10 text-center space-y-3">
           <FileSpreadsheet className="w-8 h-8 text-slate-400 mx-auto" />
-          <div className="text-sm font-semibold text-slate-900">
+          <div className="text-sm font-semibold text-[#0F1E36]">
             No uploaded bank or POS statements yet
           </div>
           <p className="text-xs text-slate-600 max-w-md mx-auto leading-relaxed">
-            Import a bank statement or POS settlement export (.csv or .xlsx) to compare rows side-by-side
-            with your manually entered sales and supplier payments.
+            Import a bank statement or POS settlement export (.csv or .xlsx) to compare rows
+            side-by-side with your manually entered sales and supplier payments.
           </p>
           <button
             type="button"
             onClick={onOpenImportModal}
-            className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-medium text-white bg-emerald-600 rounded-lg hover:bg-emerald-700"
+            className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-semibold text-white bg-emerald-700 rounded-lg hover:bg-emerald-800 whitespace-nowrap"
           >
             <Upload className="w-3.5 h-3.5" />
             <span>Import First Statement</span>
@@ -226,7 +223,7 @@ export function ReconciliationView({
         <div className="space-y-4">
           {/* Segmented Filter Tabs */}
           <div className="flex flex-wrap items-center justify-between gap-3">
-            <div className="inline-flex items-center gap-1 p-1 bg-slate-100 rounded-lg text-xs">
+            <div className="inline-flex items-center gap-1 p-1 bg-slate-200/75 rounded-lg text-xs">
               {(
                 [
                   ['all', `All Uploaded (${importedTxs.length})`],
@@ -241,8 +238,8 @@ export function ReconciliationView({
                   onClick={() => setFilter(key)}
                   className={`px-3 py-1.5 rounded-md font-medium transition-colors whitespace-nowrap ${
                     filter === key
-                      ? 'bg-white text-slate-900 shadow-sm'
-                      : 'text-slate-600 hover:text-slate-900'
+                      ? 'bg-white text-[#0F1E36] shadow-sm'
+                      : 'text-slate-600 hover:text-[#0F1E36]'
                   }`}
                 >
                   {label}
@@ -251,9 +248,9 @@ export function ReconciliationView({
             </div>
           </div>
 
-          {/* Comparison Cards */}
+          {/* Side-by-Side Comparison Rows */}
           {displayedImported.length === 0 ? (
-            <div className="bg-white border border-slate-200 rounded-xl p-8 text-center text-xs text-slate-500">
+            <div className="bg-white border border-slate-200/90 rounded-xl p-8 text-center text-xs text-slate-500">
               No imported transactions fall under this reconciliation filter.
             </div>
           ) : (
@@ -269,7 +266,6 @@ export function ReconciliationView({
                 const selectedManualId = manualLinkSelections[impTx.id] || '';
                 const selectedManualTx = selectedManualId ? txById.get(selectedManualId) : undefined;
 
-                // Candidate dropdown options sorted by same type & closest amount
                 const linkableManualOptions = manualTxs
                   .filter((m) => m.type === impTx.type)
                   .slice(0, 30);
@@ -277,14 +273,14 @@ export function ReconciliationView({
                 return (
                   <div
                     key={impTx.id}
-                    className="bg-white border border-slate-200 rounded-xl p-4 grid grid-cols-1 lg:grid-cols-2 gap-4"
+                    className="bg-white border border-slate-200/90 shadow-[0_1px_2px_rgba(15,23,42,0.03)] rounded-xl p-4 sm:p-5 grid grid-cols-1 lg:grid-cols-2 gap-5"
                   >
                     {/* Left Column: Imported Bank/POS Transaction */}
-                    <div className="space-y-2 pb-3 lg:pb-0 lg:pr-4 border-b lg:border-b-0 lg:border-r border-slate-100">
+                    <div className="space-y-2 pb-4 lg:pb-0 lg:pr-5 border-b lg:border-b-0 lg:border-r border-slate-100">
                       <div className="flex items-center justify-between gap-2 text-xs">
                         <span className="font-medium text-slate-500">
                           Uploaded {impTx.source === 'excel_import' ? 'Excel' : 'CSV'} Record
-                          {isVoided ? ' · Voided to avoid double-count' : ''}
+                          {isVoided ? ' · Voided to prevent double-count' : ''}
                         </span>
                         <span className="font-mono tabular-nums text-slate-600">
                           {formatDisplayDate(impTx.date)}
@@ -293,7 +289,7 @@ export function ReconciliationView({
 
                       <div className="flex items-start justify-between gap-3">
                         <div>
-                          <div className="text-sm font-semibold text-slate-900">
+                          <div className="text-sm font-semibold text-[#0F1E36]">
                             {impTx.counterparty}
                           </div>
                           <div className="text-xs text-slate-600 mt-0.5">{impTx.description}</div>
@@ -304,7 +300,7 @@ export function ReconciliationView({
                               ? 'line-through text-slate-400'
                               : impTx.type === 'income'
                                 ? 'text-emerald-700'
-                                : 'text-slate-900'
+                                : 'text-[#0F1E36]'
                           }`}
                         >
                           {impTx.type === 'income' ? '+' : '-'}
@@ -312,7 +308,7 @@ export function ReconciliationView({
                         </div>
                       </div>
 
-                      <div className="text-[11px] text-slate-500 flex flex-wrap items-center gap-x-2 gap-y-1">
+                      <div className="text-[11px] text-slate-500 flex flex-wrap items-center gap-x-2 gap-y-1 pt-1">
                         <span>Account: {impTx.account}</span>
                         <span aria-hidden="true">·</span>
                         <span>File: {impTx.importFileName || 'Uploaded sheet'}</span>
@@ -336,7 +332,7 @@ export function ReconciliationView({
                               type="button"
                               disabled={busyId === impTx.id}
                               onClick={() => onUndoReconciliation(recRecord)}
-                              className="flex items-center gap-1 text-xs font-medium text-slate-600 hover:text-slate-900"
+                              className="inline-flex items-center gap-1 text-xs font-medium text-slate-600 hover:text-[#0F1E36]"
                             >
                               <RotateCcw className="w-3 h-3" />
                               <span>Undo</span>
@@ -344,43 +340,47 @@ export function ReconciliationView({
                           </div>
 
                           {confirmedPartner ? (
-                            <div className="p-3 bg-emerald-50/60 border border-emerald-200 rounded-lg text-xs space-y-1">
-                              <div className="flex items-center justify-between gap-2 font-semibold text-slate-900">
+                            <div className="pt-2 border-t border-slate-100 text-xs space-y-1">
+                              <div className="flex items-center justify-between gap-2 font-semibold text-[#0F1E36]">
                                 <span>{confirmedPartner.counterparty}</span>
                                 <span className="font-mono tabular-nums">
                                   {formatCurrency(confirmedPartner.amount, settings.currency)}
                                 </span>
                               </div>
                               <div className="text-slate-600">
-                                {formatDisplayDate(confirmedPartner.date)} · {confirmedPartner.category} · Ref:{' '}
-                                <span className="font-mono">{confirmedPartner.reference || '—'}</span>
+                                {formatDisplayDate(confirmedPartner.date)} ·{' '}
+                                {confirmedPartner.category} · Ref:{' '}
+                                <span className="font-mono">
+                                  {confirmedPartner.reference || '—'}
+                                </span>
                               </div>
                               {recRecord.voidedDuplicateTxId && (
-                                <div className="text-[11px] text-emerald-800 font-medium">
-                                  Duplicate entry voided so cash balance is counted once.
+                                <div className="text-[11px] text-emerald-700 font-medium">
+                                  Duplicate copy voided so cash position is counted once.
                                 </div>
                               )}
                             </div>
                           ) : (
                             <div className="text-xs text-slate-600">
-                              Linked to ledger entry <span className="font-mono">{recRecord.matchedTxId}</span>.
+                              Linked to ledger entry{' '}
+                              <span className="font-mono">{recRecord.matchedTxId}</span>.
                             </div>
                           )}
                         </div>
                       ) : suggestion ? (
-                        <div className="space-y-2.5">
+                        <div className="space-y-3">
                           <div className="flex items-center justify-between gap-2 text-xs">
                             <span className="font-semibold text-amber-800">
                               Suggested Match ({suggestion.confidence === 'high' ? 'High' : 'Medium'}{' '}
-                              confidence · Not confirmed)
+                              confidence · Unconfirmed)
                             </span>
-                            <span className="font-mono text-slate-500">
+                            <span className="font-mono tabular-nums text-slate-500">
                               {formatDisplayDate(suggestion.candidateTx.date)}
                             </span>
                           </div>
 
-                          <div className="p-3 bg-amber-50/50 border border-amber-200 rounded-lg text-xs space-y-1.5">
-                            <div className="flex items-center justify-between gap-2 font-semibold text-slate-900">
+                          <div className="pt-2 border-t border-slate-100 text-xs space-y-1">
+                            <div className="flex items-center justify-between gap-2 font-semibold text-[#0F1E36]">
                               <span>{suggestion.candidateTx.counterparty}</span>
                               <span className="font-mono tabular-nums">
                                 {formatCurrency(suggestion.candidateTx.amount, settings.currency)}
@@ -392,35 +392,35 @@ export function ReconciliationView({
                                 {suggestion.candidateTx.reference || '—'}
                               </span>
                             </div>
-                            <div className="text-[11px] text-amber-900">
-                              Why suggested: {suggestion.reasons.join(' · ')}
+                            <div className="text-[11px] text-amber-800">
+                              Match basis: {suggestion.reasons.join(' · ')}
                             </div>
                           </div>
 
-                          <div className="flex flex-wrap items-center gap-2">
+                          <div className="flex flex-wrap items-center gap-2 pt-1">
                             <button
                               type="button"
                               disabled={busyId === impTx.id}
                               onClick={() =>
                                 runMatchAction(impTx, suggestion.candidateTx, 'imported')
                               }
-                              className="px-3 py-1.5 text-xs font-medium text-white bg-emerald-600 rounded-lg hover:bg-emerald-700 disabled:opacity-50"
+                              className="px-3 py-1.5 text-xs font-semibold text-white bg-emerald-700 rounded-lg hover:bg-emerald-800 disabled:opacity-50 whitespace-nowrap"
                             >
-                              Confirm Match & Void Imported Copy
+                              Confirm Match &amp; Void Imported Copy
                             </button>
                             <button
                               type="button"
                               disabled={busyId === impTx.id}
                               onClick={() => runMatchAction(impTx, suggestion.candidateTx, 'none')}
-                              className="px-3 py-1.5 text-xs font-medium text-slate-700 bg-white border border-slate-200 rounded-lg hover:bg-slate-50 disabled:opacity-50"
+                              className="px-3 py-1.5 text-xs font-medium text-slate-700 bg-white border border-slate-200 rounded-lg hover:bg-slate-50 disabled:opacity-50 whitespace-nowrap"
                             >
-                              Confirm & Keep Both
+                              Confirm &amp; Keep Both
                             </button>
                             <button
                               type="button"
                               disabled={busyId === impTx.id}
                               onClick={() => onDismissSuggestion(impTx.id)}
-                              className="flex items-center gap-1 px-2.5 py-1.5 text-xs font-medium text-slate-600 hover:text-red-700"
+                              className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-medium text-slate-600 hover:text-red-700 whitespace-nowrap"
                             >
                               <XCircle className="w-3.5 h-3.5" />
                               <span>Not a Match</span>
@@ -463,7 +463,7 @@ export function ReconciliationView({
                                 type="button"
                                 disabled={busyId === impTx.id}
                                 onClick={() => runMatchAction(impTx, selectedManualTx, 'imported')}
-                                className="flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-white bg-[#0F294A] rounded-lg hover:bg-slate-800 whitespace-nowrap"
+                                className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold text-white bg-[#0F294A] rounded-lg hover:bg-[#17365E] whitespace-nowrap shrink-0"
                               >
                                 <Link2 className="w-3.5 h-3.5" />
                                 <span>Confirm Link</span>

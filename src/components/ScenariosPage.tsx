@@ -9,7 +9,7 @@ import {
   XAxis,
   YAxis,
 } from 'recharts';
-import { BookmarkPlus, Trash2 } from 'lucide-react';
+import { AlertTriangle, BookmarkPlus, CheckCircle2, Trash2 } from 'lucide-react';
 import {
   formatCompactCurrency,
   formatCurrency,
@@ -132,11 +132,12 @@ export function ScenariosPage({
   return (
     <div className="space-y-6">
       <div>
-        <h1 className="text-xl sm:text-2xl font-bold text-slate-900 tracking-tight">
+        <h1 className="text-xl sm:text-2xl font-bold text-[#0F1E36] tracking-tight">
           Cash Impact Scenarios
         </h1>
-        <p className="text-sm text-slate-500 mt-0.5">
-          Simulate business decisions before committing cash and inspect lowest liquidity points.
+        <p className="text-xs sm:text-sm text-slate-500 mt-1">
+          Simulate business decisions before committing cash. Scenarios never modify your actual
+          ledger records.
         </p>
       </div>
 
@@ -166,8 +167,8 @@ export function ScenariosPage({
               }}
               className={`text-left p-4 rounded-xl border transition-colors ${
                 active
-                  ? 'bg-[#0F294A] border-[#0F294A] text-white'
-                  : 'bg-white border-slate-200 text-slate-900 hover:bg-slate-50'
+                  ? 'bg-[#0F294A] border-[#0F294A] text-white shadow-sm'
+                  : 'bg-white border-slate-200/90 text-[#0F1E36] hover:bg-slate-50'
               }`}
             >
               <div className="text-xs font-semibold">{item.label}</div>
@@ -181,12 +182,13 @@ export function ScenariosPage({
 
       {/* Editable Assumptions + Chart */}
       <div className="grid grid-cols-1 lg:grid-cols-3 gap-6 items-start">
-        <div className="bg-white border border-slate-200 rounded-xl p-5 space-y-4">
-          <h2 className="text-sm font-semibold text-slate-900 pb-2 border-b border-slate-100">
-            Scenario Assumptions
-          </h2>
+        <div className="bg-white border border-slate-200/90 shadow-[0_1px_2px_rgba(15,23,42,0.03)] rounded-xl p-5 space-y-4">
+          <div className="pb-2.5 border-b border-slate-100">
+            <h2 className="text-sm font-semibold text-[#0F1E36]">Scenario Assumptions</h2>
+            <p className="text-[11px] text-slate-500 mt-0.5">Simulated parameters (Estimate)</p>
+          </div>
 
-          <div className="space-y-3 text-xs">
+          <div className="space-y-3.5 text-xs">
             <div>
               <label htmlFor="scen-name" className="block font-medium text-slate-700 mb-1">
                 Scenario Title
@@ -196,7 +198,7 @@ export function ScenariosPage({
                 type="text"
                 value={name}
                 onChange={(e) => setName(e.target.value)}
-                className="w-full px-3 py-2 border border-slate-200 rounded-lg"
+                className="w-full px-3 py-2 border border-slate-200 rounded-lg focus:outline-none focus:ring-2 focus:ring-emerald-600"
               />
             </div>
 
@@ -216,7 +218,7 @@ export function ScenariosPage({
                   step={50000}
                   value={amount}
                   onChange={(e) => setAmount(Math.max(0, Number(e.target.value) || 0))}
-                  className="w-full px-3 py-2 border border-slate-200 rounded-lg font-mono tabular-nums"
+                  className="w-full px-3 py-2 border border-slate-200 rounded-lg font-mono tabular-nums focus:outline-none focus:ring-2 focus:ring-emerald-600"
                 />
               </div>
             )}
@@ -228,7 +230,9 @@ export function ScenariosPage({
                     <label htmlFor="scen-uplift" className="font-medium text-slate-700">
                       Expected Gross Margin Uplift
                     </label>
-                    <span className="font-mono font-semibold">{resaleUpliftPct}%</span>
+                    <span className="font-mono tabular-nums font-semibold text-[#0F1E36]">
+                      {resaleUpliftPct}%
+                    </span>
                   </div>
                   <input
                     id="scen-uplift"
@@ -245,7 +249,9 @@ export function ScenariosPage({
                     <label htmlFor="scen-weeks" className="font-medium text-slate-700">
                       Sell-Through Period
                     </label>
-                    <span className="font-mono font-semibold">{sellThroughWeeks} weeks</span>
+                    <span className="font-mono tabular-nums font-semibold text-[#0F1E36]">
+                      {sellThroughWeeks} weeks
+                    </span>
                   </div>
                   <input
                     id="scen-weeks"
@@ -266,7 +272,9 @@ export function ScenariosPage({
                   <label htmlFor="scen-timing" className="font-medium text-slate-700">
                     Scheduled Payment Timing
                   </label>
-                  <span className="font-mono font-semibold">In {delayDays} days</span>
+                  <span className="font-mono tabular-nums font-semibold text-[#0F1E36]">
+                    In {delayDays} days
+                  </span>
                 </div>
                 <input
                   id="scen-timing"
@@ -298,7 +306,8 @@ export function ScenariosPage({
                       <option value="">Custom amount</option>
                       {openReceivables.map(({ rec, remaining }) => (
                         <option key={rec.id} value={rec.id}>
-                          {rec.customerName} ({rec.invoiceReference}) — {formatCurrency(remaining, cur)}
+                          {rec.customerName} ({rec.invoiceReference}) —{' '}
+                          {formatCurrency(remaining, cur)}
                         </option>
                       ))}
                     </select>
@@ -309,7 +318,9 @@ export function ScenariosPage({
                     <label htmlFor="scen-delay" className="font-medium text-slate-700">
                       Payment Delay Duration
                     </label>
-                    <span className="font-mono font-semibold">{delayDays} days</span>
+                    <span className="font-mono tabular-nums font-semibold text-[#0F1E36]">
+                      {delayDays} days
+                    </span>
                   </div>
                   <input
                     id="scen-delay"
@@ -331,7 +342,7 @@ export function ScenariosPage({
                   <label htmlFor="scen-opex-pct" className="font-medium text-slate-700">
                     Monthly Operating Expense Change
                   </label>
-                  <span className="font-mono font-semibold">
+                  <span className="font-mono tabular-nums font-semibold text-[#0F1E36]">
                     {percentChange >= 0 ? '+' : ''}
                     {percentChange}%
                   </span>
@@ -353,7 +364,7 @@ export function ScenariosPage({
               type="button"
               disabled={saving}
               onClick={handleSave}
-              className="w-full flex items-center justify-center gap-1.5 px-4 py-2 text-xs font-medium text-white bg-[#0F294A] rounded-lg hover:bg-slate-800 disabled:opacity-50"
+              className="w-full flex items-center justify-center gap-1.5 px-4 py-2.5 text-xs font-semibold text-white bg-[#0F294A] rounded-lg hover:bg-[#17365E] disabled:opacity-50 whitespace-nowrap"
             >
               <BookmarkPlus className="w-3.5 h-3.5" />
               <span>{saving ? 'Saving...' : 'Save Scenario Snapshot'}</span>
@@ -364,19 +375,19 @@ export function ScenariosPage({
         {/* Simulation Output */}
         <div className="lg:col-span-2 space-y-4">
           <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
-            <div className="bg-white border border-slate-200 rounded-xl p-4">
+            <div className="bg-white border border-slate-200/90 shadow-[0_1px_2px_rgba(15,23,42,0.03)] rounded-xl p-4">
               <div className="text-xs text-slate-500">Baseline Ending Cash</div>
-              <div className="text-base font-bold font-mono tabular-nums text-slate-900 mt-1">
+              <div className="text-base font-bold font-mono tabular-nums text-[#0F1E36] mt-1">
                 {formatCurrency(simResult.baselineEndingCash, cur)}
               </div>
             </div>
-            <div className="bg-white border border-slate-200 rounded-xl p-4">
+            <div className="bg-white border border-slate-200/90 shadow-[0_1px_2px_rgba(15,23,42,0.03)] rounded-xl p-4">
               <div className="text-xs text-slate-500">Scenario Ending Cash</div>
-              <div className="text-base font-bold font-mono tabular-nums text-slate-900 mt-1">
+              <div className="text-base font-bold font-mono tabular-nums text-[#0F1E36] mt-1">
                 {formatCurrency(simResult.scenarioEndingCash, cur)}
               </div>
             </div>
-            <div className="bg-white border border-slate-200 rounded-xl p-4">
+            <div className="bg-white border border-slate-200/90 shadow-[0_1px_2px_rgba(15,23,42,0.03)] rounded-xl p-4">
               <div className="text-xs text-slate-500">Net Cash Impact</div>
               <div
                 className={`text-base font-bold font-mono tabular-nums mt-1 ${
@@ -387,7 +398,7 @@ export function ScenariosPage({
                 {formatCurrency(simResult.netCashImpact, cur)}
               </div>
             </div>
-            <div className="bg-white border border-slate-200 rounded-xl p-4">
+            <div className="bg-white border border-slate-200/90 shadow-[0_1px_2px_rgba(15,23,42,0.03)] rounded-xl p-4">
               <div className="text-xs text-slate-500">Lowest Cash Point</div>
               <div
                 className={`text-base font-bold font-mono tabular-nums mt-1 ${
@@ -399,29 +410,53 @@ export function ScenariosPage({
             </div>
           </div>
 
-          <div className="bg-white border border-slate-200 rounded-xl p-5 space-y-4">
+          <div className="bg-white border border-slate-200/90 shadow-[0_1px_2px_rgba(15,23,42,0.03)] rounded-xl p-5 space-y-4">
             <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
               <div>
-                <h2 className="text-sm font-semibold text-slate-900">
-                  Baseline vs Simulated Cash Trajectory ({assumptions.horizonDays} Days)
+                <h2 className="text-sm font-semibold text-[#0F1E36]">
+                  Baseline vs Simulated Cash Trajectory ({assumptions.horizonDays} Days · Estimate)
                 </h2>
-                <p className="text-xs text-slate-500 mt-0.5">
-                  {simResult.breachesThreshold
-                    ? `Warning: Liquidity dips below your ${formatCurrency(settings.lowCashThreshold, cur)} safety buffer.`
-                    : `Liquidity stays above your ${formatCurrency(settings.lowCashThreshold, cur)} safety buffer.`}
-                </p>
+                <div className="flex items-center gap-1.5 text-xs mt-1">
+                  {simResult.breachesThreshold ? (
+                    <>
+                      <AlertTriangle className="w-3.5 h-3.5 text-red-600 shrink-0" />
+                      <span className="text-red-700 font-medium">
+                        Liquidity dips below your {formatCurrency(settings.lowCashThreshold, cur)}{' '}
+                        safety buffer.
+                      </span>
+                    </>
+                  ) : (
+                    <>
+                      <CheckCircle2 className="w-3.5 h-3.5 text-emerald-600 shrink-0" />
+                      <span className="text-emerald-800">
+                        Liquidity stays above your {formatCurrency(settings.lowCashThreshold, cur)}{' '}
+                        safety buffer.
+                      </span>
+                    </>
+                  )}
+                </div>
+              </div>
+              <div className="flex items-center gap-3 text-[11px] text-slate-600 shrink-0">
+                <span className="inline-flex items-center gap-1.5">
+                  <span className="w-3 h-0.5 bg-slate-500 inline-block" aria-hidden="true" />
+                  <span>Baseline</span>
+                </span>
+                <span className="inline-flex items-center gap-1.5">
+                  <span className="w-3 h-0.5 bg-emerald-600 inline-block" aria-hidden="true" />
+                  <span>Scenario</span>
+                </span>
               </div>
             </div>
 
             <div className="h-64 w-full">
               <ResponsiveContainer width="100%" height="100%">
                 <LineChart data={simResult.points} margin={{ top: 10, right: 12, left: 0, bottom: 0 }}>
-                  <CartesianGrid strokeDasharray="3 3" stroke="#E2E8F0" vertical={false} />
+                  <CartesianGrid strokeDasharray="3 3" stroke="#E5E7EB" vertical={false} />
                   <XAxis
                     dataKey="weekLabel"
                     tick={{ fontSize: 11, fill: '#64748B' }}
                     tickLine={false}
-                    axisLine={{ stroke: '#E2E8F0' }}
+                    axisLine={{ stroke: '#E5E7EB' }}
                   />
                   <YAxis
                     tickFormatter={(v) => formatCompactCurrency(Number(v), cur)}
@@ -433,7 +468,7 @@ export function ScenariosPage({
                   <Tooltip
                     formatter={(value, key) => [
                       formatCurrency(Number(value), cur),
-                      key === 'projectedBalance' ? 'Baseline Cash' : 'Scenario Cash',
+                      key === 'projectedBalance' ? 'Baseline Cash' : 'Scenario Cash (Estimate)',
                     ]}
                     contentStyle={{
                       borderRadius: '8px',
@@ -457,7 +492,7 @@ export function ScenariosPage({
                   <Line
                     type="monotone"
                     dataKey="scenarioBalance"
-                    stroke="#059669"
+                    stroke="#047857"
                     strokeWidth={2.5}
                     dot={{ r: 3 }}
                   />
@@ -465,8 +500,8 @@ export function ScenariosPage({
               </ResponsiveContainer>
             </div>
 
-            <div className="p-3.5 bg-slate-50 border border-slate-200 rounded-lg text-xs text-slate-700 leading-relaxed">
-              <strong className="text-slate-900">Calculation Explanation: </strong>
+            <div className="pt-3 border-t border-slate-100 text-xs text-slate-700 leading-relaxed">
+              <strong className="text-[#0F1E36]">Calculation Explanation: </strong>
               {simResult.explanation}
             </div>
           </div>
@@ -475,23 +510,23 @@ export function ScenariosPage({
 
       {/* Saved Scenarios */}
       {savedScenarios.length > 0 && (
-        <div className="bg-white border border-slate-200 rounded-xl p-5 space-y-3">
-          <h2 className="text-sm font-semibold text-slate-900">Saved Scenario Snapshots</h2>
-          <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+        <div className="bg-white border border-slate-200/90 shadow-[0_1px_2px_rgba(15,23,42,0.03)] rounded-xl p-5 space-y-3">
+          <h2 className="text-sm font-semibold text-[#0F1E36]">Saved Scenario Snapshots</h2>
+          <div className="divide-y divide-slate-100">
             {savedScenarios.map((s) => (
               <div
                 key={s.id}
-                className="p-3.5 border border-slate-200 rounded-lg flex items-start justify-between gap-3"
+                className="py-3 first:pt-1 last:pb-1 flex items-start justify-between gap-3"
               >
                 <button
                   type="button"
                   onClick={() => loadScenario(s)}
                   className="text-left flex-1"
                 >
-                  <div className="text-xs font-semibold text-slate-900 hover:text-emerald-700">
+                  <div className="text-xs font-semibold text-[#0F1E36] hover:text-emerald-700">
                     {s.name}
                   </div>
-                  <p className="text-xs text-slate-500 mt-0.5">{s.notes}</p>
+                  <p className="text-xs text-slate-500 mt-0.5 leading-relaxed">{s.notes}</p>
                 </button>
                 <button
                   type="button"

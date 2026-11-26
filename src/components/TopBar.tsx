@@ -1,5 +1,5 @@
 import { useState, useRef, useEffect } from 'react';
-import { Bell, ChevronDown, LogIn, LogOut, Menu, User as UserIcon } from 'lucide-react';
+import { Bell, Calendar, ChevronDown, LogIn, LogOut, Menu, User as UserIcon } from 'lucide-react';
 import type { User } from 'firebase/auth';
 import { BUSINESS_TYPE_TEMPLATES, REPORTING_PERIOD_OPTIONS } from '../data/businessTemplates';
 import type {
@@ -58,45 +58,53 @@ export function TopBar({
     BUSINESS_TYPE_TEMPLATES[settings.businessType]?.shortLabel || 'SME Business';
 
   return (
-    <header className="sticky top-0 z-10 bg-white border-b border-slate-200 px-4 sm:px-6 h-16 flex items-center justify-between gap-4">
+    <header className="sticky top-0 z-10 bg-white/95 backdrop-blur-sm border-b border-slate-200/90 px-4 sm:px-6 lg:px-8 h-16 flex items-center justify-between gap-3">
       <div className="flex items-center gap-3 min-w-0">
         <button
           type="button"
           onClick={onOpenMobileNav}
           aria-label="Open navigation menu"
-          className="lg:hidden p-2 -ml-2 text-slate-600 hover:text-slate-900 rounded-lg hover:bg-slate-100"
+          className="lg:hidden p-2 -ml-2 text-slate-600 hover:text-slate-900 rounded-lg hover:bg-slate-100 shrink-0"
         >
           <Menu className="w-5 h-5" />
         </button>
 
         <div className="min-w-0">
-          <div className="flex items-center gap-2 text-sm sm:text-base font-semibold text-slate-900 truncate">
+          <div className="flex items-center gap-2 text-sm sm:text-base font-display font-bold text-[#0F1E36] truncate">
             <span className="truncate">{settings.name}</span>
           </div>
           <div className="flex items-center gap-1.5 text-xs text-slate-500 truncate">
-            <span>{businessTypeLabel}</span>
+            <span className="truncate">{businessTypeLabel}</span>
             <span aria-hidden="true">·</span>
             <span>{settings.currency}</span>
             {settings.isDemo && (
               <>
                 <span aria-hidden="true">·</span>
-                <span className="text-amber-700 font-medium">Fictional Demo Dataset</span>
+                <span className="text-amber-700 font-medium whitespace-nowrap">
+                  Fictional Demo Data
+                </span>
               </>
             )}
           </div>
         </div>
       </div>
 
-      <div className="flex items-center gap-3 shrink-0">
-        <div className="hidden sm:flex items-center gap-2">
-          <label htmlFor="period-select" className="text-xs font-medium text-slate-500 whitespace-nowrap">
-            Period
+      <div className="flex items-center gap-2.5 shrink-0">
+        {/* Reporting Period Selector (accessible across desktop & mobile) */}
+        <div className="flex items-center gap-1.5">
+          <label
+            htmlFor="period-select"
+            className="hidden md:inline-flex items-center gap-1 text-xs font-medium text-slate-500 whitespace-nowrap"
+          >
+            <Calendar className="w-3.5 h-3.5 text-slate-400" />
+            <span>Period</span>
           </label>
           <select
             id="period-select"
+            aria-label="Reporting period"
             value={period}
             onChange={(e) => onChangePeriod(e.target.value as ReportingPeriod)}
-            className="px-3 py-1.5 text-xs font-medium bg-slate-50 border border-slate-200 rounded-lg text-slate-800 focus:outline-none focus:ring-2 focus:ring-emerald-600"
+            className="px-2.5 sm:px-3 py-1.5 text-xs font-medium bg-[#F7F8F6] border border-slate-200 rounded-lg text-[#0F1E36] focus:outline-none focus:ring-2 focus:ring-emerald-600 max-w-[138px] sm:max-w-none"
           >
             {REPORTING_PERIOD_OPTIONS.map((opt) => (
               <option key={opt.value} value={opt.value}>
@@ -106,13 +114,13 @@ export function TopBar({
           </select>
         </div>
 
-        {/* Notifications */}
+        {/* Financial Alerts Notification Popover */}
         <div className="relative" ref={notifRef}>
           <button
             type="button"
             onClick={() => setNotifOpen((prev) => !prev)}
             aria-label={`Financial notifications (${alerts.length})`}
-            className="relative p-2 text-slate-600 hover:text-slate-900 hover:bg-slate-100 rounded-lg border border-slate-200 transition-colors"
+            className="relative p-2 text-slate-600 hover:text-[#0F1E36] hover:bg-slate-100 rounded-lg border border-slate-200 bg-white transition-colors"
           >
             <Bell className="w-4 h-4" />
             {alerts.length > 0 && (
@@ -123,9 +131,9 @@ export function TopBar({
           </button>
 
           {notifOpen && (
-            <div className="absolute right-0 mt-2 w-80 sm:w-96 bg-white border border-slate-200 rounded-xl shadow-lg p-3 z-30">
-              <div className="flex items-center justify-between pb-2 mb-2 border-b border-slate-100">
-                <span className="text-xs font-semibold text-slate-900">
+            <div className="absolute right-0 mt-2 w-80 sm:w-96 bg-white border border-slate-200 rounded-xl shadow-lg p-3.5 z-30">
+              <div className="flex items-center justify-between pb-2.5 mb-2 border-b border-slate-100">
+                <span className="text-xs font-semibold text-[#0F1E36]">
                   Financial Alerts ({alerts.length})
                 </span>
                 <button
@@ -134,7 +142,7 @@ export function TopBar({
                     setNotifOpen(false);
                     onNavigate('cashflow');
                   }}
-                  className="text-xs font-medium text-emerald-700 hover:underline"
+                  className="text-xs font-medium text-emerald-700 hover:underline whitespace-nowrap"
                 >
                   Inspect Cash Flow
                 </button>
@@ -144,7 +152,7 @@ export function TopBar({
                   No urgent cash-flow alerts for this period.
                 </p>
               ) : (
-                <div className="space-y-2 max-h-72 overflow-y-auto">
+                <div className="divide-y divide-slate-100 max-h-72 overflow-y-auto">
                   {alerts.map((alert) => (
                     <button
                       key={alert.id}
@@ -153,17 +161,27 @@ export function TopBar({
                         setNotifOpen(false);
                         onNavigate(alert.targetSection);
                       }}
-                      className="w-full text-left p-2.5 rounded-lg border border-slate-100 hover:bg-slate-50 transition-colors"
+                      className="w-full text-left py-2.5 px-2 hover:bg-slate-50 rounded-md transition-colors"
                     >
-                      <div className="text-xs font-semibold text-slate-900">
-                        {alert.severity === 'critical'
-                          ? 'Action Required: '
-                          : alert.severity === 'warning'
-                            ? 'Watch: '
-                            : 'Notice: '}
+                      <div className="text-xs font-semibold text-[#0F1E36]">
+                        <span
+                          className={
+                            alert.severity === 'critical'
+                              ? 'text-red-700'
+                              : alert.severity === 'warning'
+                                ? 'text-amber-700'
+                                : 'text-slate-600'
+                          }
+                        >
+                          {alert.severity === 'critical'
+                            ? 'Action Required: '
+                            : alert.severity === 'warning'
+                              ? 'Watch: '
+                              : 'Notice: '}
+                        </span>
                         {alert.title}
                       </div>
-                      <p className="text-xs text-slate-600 mt-0.5">{alert.detail}</p>
+                      <p className="text-xs text-slate-600 mt-0.5 leading-relaxed">{alert.detail}</p>
                     </button>
                   ))}
                 </div>
@@ -178,10 +196,10 @@ export function TopBar({
             <button
               type="button"
               onClick={() => setProfileOpen((prev) => !prev)}
-              className="flex items-center gap-2 px-2.5 py-1.5 text-xs font-medium text-slate-700 bg-slate-50 hover:bg-slate-100 border border-slate-200 rounded-lg transition-colors whitespace-nowrap shrink-0"
+              className="flex items-center gap-2 px-2.5 py-1.5 text-xs font-medium text-[#0F1E36] bg-[#F7F8F6] hover:bg-slate-100 border border-slate-200 rounded-lg transition-colors whitespace-nowrap shrink-0"
             >
               <UserIcon className="w-3.5 h-3.5 text-slate-500" />
-              <span className="max-w-28 truncate">
+              <span className="max-w-24 sm:max-w-32 truncate">
                 {user.displayName || user.email?.split('@')[0] || 'Account'}
               </span>
               <ChevronDown className="w-3.5 h-3.5 text-slate-400" />
@@ -191,17 +209,17 @@ export function TopBar({
               type="button"
               disabled={authLoading}
               onClick={onSignIn}
-              className="flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-white bg-[#0F294A] hover:bg-slate-800 rounded-lg transition-colors whitespace-nowrap shrink-0 disabled:opacity-50"
+              className="flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-white bg-[#0F294A] hover:bg-[#17365E] rounded-lg transition-colors whitespace-nowrap shrink-0 disabled:opacity-50"
             >
               <LogIn className="w-3.5 h-3.5" />
-              <span>{authLoading ? 'Signing in...' : 'Sign In to Save'}</span>
+              <span>{authLoading ? 'Signing in...' : 'Sign In'}</span>
             </button>
           )}
 
           {profileOpen && user && (
-            <div className="absolute right-0 mt-2 w-64 bg-white border border-slate-200 rounded-xl shadow-lg p-3 z-30 space-y-2">
+            <div className="absolute right-0 mt-2 w-64 bg-white border border-slate-200 rounded-xl shadow-lg p-3 z-30 space-y-1.5">
               <div className="pb-2 border-b border-slate-100">
-                <div className="text-xs font-semibold text-slate-900 truncate">
+                <div className="text-xs font-semibold text-[#0F1E36] truncate">
                   {user.displayName || 'Business Owner'}
                 </div>
                 <div className="text-xs text-slate-500 truncate">{user.email}</div>

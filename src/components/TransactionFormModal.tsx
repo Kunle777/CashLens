@@ -131,10 +131,10 @@ export function TransactionFormModal({
   }
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/50 p-4">
-      <div className="bg-white border border-slate-200 rounded-xl w-full max-w-lg max-h-[92vh] overflow-y-auto">
-        <div className="px-5 py-4 border-b border-slate-200 flex items-center justify-between">
-          <h2 className="text-base font-semibold text-slate-900">
+    <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/50 backdrop-blur-[1px] p-4">
+      <div className="bg-white border border-slate-200 rounded-xl w-full max-w-lg max-h-[92vh] overflow-y-auto shadow-xl">
+        <div className="px-5 py-4 border-b border-slate-200/80 flex items-center justify-between">
+          <h2 className="text-base font-semibold text-[#0F1E36]">
             {isEdit ? 'Edit Transaction' : 'Add Transaction'}
           </h2>
           <button
@@ -166,7 +166,7 @@ export function TransactionFormModal({
                   className={`py-1.5 text-xs font-medium rounded-md transition-colors ${
                     type === 'income'
                       ? 'bg-white text-emerald-700 shadow-sm'
-                      : 'text-slate-600 hover:text-slate-900'
+                      : 'text-slate-600 hover:text-[#0F1E36]'
                   }`}
                 >
                   Income
@@ -176,8 +176,8 @@ export function TransactionFormModal({
                   onClick={() => handleTypeChange('expense')}
                   className={`py-1.5 text-xs font-medium rounded-md transition-colors ${
                     type === 'expense'
-                      ? 'bg-white text-slate-900 shadow-sm'
-                      : 'text-slate-600 hover:text-slate-900'
+                      ? 'bg-white text-[#0F1E36] shadow-sm'
+                      : 'text-slate-600 hover:text-[#0F1E36]'
                   }`}
                 >
                   Expense
@@ -242,7 +242,8 @@ export function TransactionFormModal({
               className="rounded border-slate-300 text-emerald-600"
             />
             <span>
-              Internal transfer between two business-owned accounts (excluded from income & expenses)
+              Internal transfer between two business-owned accounts (excluded from income &amp;
+              expenses)
             </span>
           </label>
 
@@ -269,7 +270,10 @@ export function TransactionFormModal({
             </div>
 
             <div>
-              <label htmlFor="tx-counterparty" className="block text-xs font-medium text-slate-700 mb-1">
+              <label
+                htmlFor="tx-counterparty"
+                className="block text-xs font-medium text-slate-700 mb-1"
+              >
                 {isInternalTransfer
                   ? 'Destination Business Account'
                   : type === 'income'
@@ -315,7 +319,7 @@ export function TransactionFormModal({
                     setCategory(e.target.value);
                   }
                 }}
-                className="w-full px-3 py-2 text-sm border border-slate-200 rounded-lg bg-white disabled:bg-slate-50"
+                className="w-full px-3 py-2 text-sm border border-slate-200 rounded-lg bg-white disabled:bg-[#F7F8F6]"
               >
                 {isInternalTransfer && <option value="__transfer__">Internal Transfer</option>}
                 {availableCategories.map((cat) => (
@@ -359,7 +363,7 @@ export function TransactionFormModal({
               placeholder="e.g. INV-2026-1199"
               value={reference}
               onChange={(e) => setReference(e.target.value)}
-              className="w-full px-3 py-2 text-sm border border-slate-200 rounded-lg"
+              className="w-full px-3 py-2 text-sm border border-slate-200 rounded-lg font-mono"
             />
           </div>
 
@@ -393,7 +397,7 @@ export function TransactionFormModal({
             />
           </div>
 
-          <div className="pt-2 flex items-center justify-end gap-2.5 border-t border-slate-100">
+          <div className="pt-3 flex items-center justify-end gap-2.5 border-t border-slate-100">
             <button
               type="button"
               onClick={onClose}
@@ -404,7 +408,7 @@ export function TransactionFormModal({
             <button
               type="submit"
               disabled={saving}
-              className="px-4 py-2 text-xs font-medium text-white bg-[#0F294A] rounded-lg hover:bg-slate-800 disabled:opacity-50"
+              className="px-4 py-2 text-xs font-semibold text-white bg-[#0F294A] rounded-lg hover:bg-[#17365E] disabled:opacity-50"
             >
               {saving ? 'Saving...' : isEdit ? 'Save Changes' : 'Add Transaction'}
             </button>

@@ -185,12 +185,10 @@ export function ImportModal({
         if (next.validationError) {
           next.included = false;
         } else if (patch.included === undefined && c.validationError && !next.validationError) {
-          // When user fixes an invalid row inline, enable it automatically unless duplicate
           next.included = !next.isPossibleDuplicate;
         }
         return next;
       });
-      // Preserve explicit inclusion flags while re-checking duplicates if key fields changed
       if (
         patch.date !== undefined ||
         patch.amount !== undefined ||
@@ -347,16 +345,17 @@ export function ImportModal({
   const stepIndex = step === 'upload' ? 1 : step === 'map' ? 2 : step === 'review' ? 3 : 4;
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/50 p-4">
-      <div className="bg-white border border-slate-200 rounded-xl w-full max-w-6xl max-h-[92vh] flex flex-col overflow-hidden">
-        {/* Header + 4-stage workflow stepper */}
-        <div className="px-5 py-4 border-b border-slate-200 flex items-center justify-between gap-4 shrink-0">
+    <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/50 backdrop-blur-[1px] p-4">
+      <div className="bg-white border border-slate-200 rounded-xl w-full max-w-6xl max-h-[92vh] flex flex-col overflow-hidden shadow-xl">
+        {/* Header */}
+        <div className="px-5 py-4 border-b border-slate-200/80 flex items-center justify-between gap-4 shrink-0">
           <div>
-            <h2 className="text-base font-semibold text-slate-900">
+            <h2 className="text-base font-semibold text-[#0F1E36]">
               Import Bank, POS or Spreadsheet Records
             </h2>
             <p className="text-xs text-slate-500 mt-0.5">
-              Upload CSV or Excel files, map columns, review duplicates & categories, and confirm before saving.
+              Upload CSV or Excel files, map columns, review duplicates &amp; categories, and
+              confirm before saving.
             </p>
           </div>
           <button
@@ -369,7 +368,8 @@ export function ImportModal({
           </button>
         </div>
 
-        <div className="px-5 py-2.5 bg-slate-50 border-b border-slate-200 grid grid-cols-4 gap-2 text-xs shrink-0">
+        {/* 4-Stage Workflow Stepper */}
+        <div className="px-5 py-2.5 bg-[#F7F8F6] border-b border-slate-200/80 grid grid-cols-2 sm:grid-cols-4 gap-2 text-xs shrink-0">
           {[
             { num: 1, label: '1. Upload File' },
             { num: 2, label: '2. Map Columns' },
@@ -402,9 +402,9 @@ export function ImportModal({
           {/* STEP 1: UPLOAD FILE + DUPLICATE FILE GUARD */}
           {step === 'upload' && (
             <div className="space-y-4">
-              <label className="flex flex-col items-center justify-center border-2 border-dashed border-slate-300 rounded-xl p-10 cursor-pointer hover:border-emerald-600 hover:bg-slate-50/70 transition-colors">
+              <label className="flex flex-col items-center justify-center border-2 border-dashed border-slate-300 rounded-xl p-10 cursor-pointer hover:border-emerald-600 hover:bg-[#F7F8F6] transition-colors">
                 <Upload className="w-8 h-8 text-slate-400 mb-3" />
-                <span className="text-sm font-semibold text-slate-900">
+                <span className="text-sm font-semibold text-[#0F1E36]">
                   {parsing ? 'Reading spreadsheet columns...' : 'Choose a CSV or Excel workbook'}
                 </span>
                 <span className="text-xs text-slate-500 mt-1">
@@ -437,7 +437,8 @@ export function ImportModal({
                         {duplicateFileMatch.savedCount} record
                         {duplicateFileMatch.savedCount === 1 ? '' : 's'} · Batch{' '}
                         <span className="font-mono">{duplicateFileMatch.batchId}</span>).
-                        CashLens blocks duplicate file processing by default to prevent double-counting.
+                        CashLens blocks duplicate file processing by default to prevent
+                        double-counting.
                       </p>
                     </div>
                   </div>
@@ -461,28 +462,29 @@ export function ImportModal({
                       }}
                       className="px-3.5 py-2 text-xs font-medium text-amber-950 bg-amber-200/80 border border-amber-400 rounded-lg hover:bg-amber-200"
                     >
-                      Proceed & Review Rows Anyway
+                      Proceed &amp; Review Rows Anyway
                     </button>
                   </div>
                 </div>
               )}
 
-              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 p-4 bg-slate-50 border border-slate-200 rounded-xl">
+              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 p-4 bg-[#F7F8F6] border border-slate-200 rounded-xl">
                 <div className="flex items-start gap-3">
                   <FileSpreadsheet className="w-5 h-5 text-emerald-700 shrink-0 mt-0.5" />
                   <div>
-                    <div className="text-xs font-semibold text-slate-900">
+                    <div className="text-xs font-semibold text-[#0F1E36]">
                       Need a ready-to-test Nigerian SME spreadsheet?
                     </div>
                     <p className="text-xs text-slate-600 mt-0.5">
-                      Download a sample CSV template with Date, Description, Debit, Credit, and Reference columns.
+                      Download a sample CSV template with Date, Description, Debit, Credit, and
+                      Reference columns.
                     </p>
                   </div>
                 </div>
                 <button
                   type="button"
                   onClick={downloadSampleTemplateCsv}
-                  className="flex items-center gap-1.5 px-3.5 py-2 text-xs font-medium text-slate-700 bg-white border border-slate-200 rounded-lg hover:bg-slate-100 whitespace-nowrap shrink-0"
+                  className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-medium text-slate-700 bg-white border border-slate-200 rounded-lg hover:bg-slate-100 whitespace-nowrap shrink-0"
                 >
                   <Download className="w-3.5 h-3.5" />
                   <span>Download Sample CSV</span>
@@ -494,9 +496,9 @@ export function ImportModal({
           {/* STEP 2: IDENTIFY & MAP COLUMNS */}
           {step === 'map' && sheet && mapping && (
             <div className="space-y-5">
-              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 pb-3 border-b border-slate-200">
+              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 pb-3 border-b border-slate-200/80">
                 <div className="text-xs text-slate-700 space-y-0.5">
-                  <div className="font-semibold text-slate-900">
+                  <div className="font-semibold text-[#0F1E36]">
                     Detected {sheet.headers.length} columns across {sheet.rows.length} rows in{' '}
                     <span className="font-mono">{sheet.fileName}</span>
                     {sheet.sheetName ? ` (Sheet: ${sheet.sheetName})` : ''}
@@ -504,20 +506,21 @@ export function ImportModal({
                   <div className="text-slate-500">
                     File fingerprint:{' '}
                     <span className="font-mono">{sheet.fileHash.slice(0, 16)}</span>
-                    {overrideDuplicateFile && ' · Duplicate-file warning overridden for manual review'}
+                    {overrideDuplicateFile &&
+                      ' · Duplicate-file warning overridden for manual review'}
                   </div>
                 </div>
                 <button
                   type="button"
                   onClick={() => setStep('upload')}
-                  className="text-xs font-medium text-emerald-700 hover:underline self-start"
+                  className="text-xs font-semibold text-emerald-700 hover:underline self-start"
                 >
                   Choose Another File
                 </button>
               </div>
 
               <div className="space-y-3">
-                <h3 className="text-xs font-semibold text-slate-900">
+                <h3 className="text-xs font-semibold text-[#0F1E36]">
                   Core Statement Columns (Required for Accurate Extraction)
                 </h3>
                 <div className="grid grid-cols-1 sm:grid-cols-3 lg:grid-cols-6 gap-3">
@@ -590,20 +593,26 @@ export function ImportModal({
                 </div>
               </div>
 
-              {/* Raw sample preview so user verifies column alignment */}
+              {/* Raw sample preview */}
               <div className="border border-slate-200 rounded-xl overflow-hidden">
-                <div className="px-4 py-2.5 bg-slate-50 border-b border-slate-200 text-xs font-semibold text-slate-900">
+                <div className="px-4 py-2.5 bg-[#F7F8F6] border-b border-slate-200 text-xs font-semibold text-[#0F1E36]">
                   Sample Source Rows (First {Math.min(3, sheet.rows.length)} of {sheet.rows.length})
                 </div>
                 <div className="overflow-x-auto">
                   <table className="w-full text-left border-collapse text-xs">
-                    <thead className="bg-slate-50 border-b border-slate-200 text-slate-500">
+                    <thead className="bg-[#F7F8F6] border-b border-slate-200 text-slate-500">
                       <tr>
                         <th className="py-2 px-3">Row</th>
                         <th className="py-2 px-3">Date ({mapping.date || 'Unmapped'})</th>
-                        <th className="py-2 px-3">Description ({mapping.description || 'Unmapped'})</th>
-                        <th className="py-2 px-3 text-right">Debit ({mapping.debitAmount || '—'})</th>
-                        <th className="py-2 px-3 text-right">Credit ({mapping.creditAmount || '—'})</th>
+                        <th className="py-2 px-3">
+                          Description ({mapping.description || 'Unmapped'})
+                        </th>
+                        <th className="py-2 px-3 text-right">
+                          Debit ({mapping.debitAmount || '—'})
+                        </th>
+                        <th className="py-2 px-3 text-right">
+                          Credit ({mapping.creditAmount || '—'})
+                        </th>
                         <th className="py-2 px-3 text-right">Amount ({mapping.amount || '—'})</th>
                         <th className="py-2 px-3">Reference ({mapping.reference || '—'})</th>
                       </tr>
@@ -644,9 +653,9 @@ export function ImportModal({
             <div className="space-y-4">
               {/* Review metrics strip */}
               <div className="grid grid-cols-2 sm:grid-cols-5 gap-3 text-xs">
-                <div className="p-3 bg-slate-50 border border-slate-200 rounded-lg">
+                <div className="p-3 bg-[#F7F8F6] border border-slate-200 rounded-lg">
                   <div className="text-slate-500">Total Parsed Rows</div>
-                  <div className="text-base font-bold font-mono tabular-nums text-slate-900 mt-0.5">
+                  <div className="text-base font-bold font-mono tabular-nums text-[#0F1E36] mt-0.5">
                     {stats.total}
                   </div>
                 </div>
@@ -668,9 +677,9 @@ export function ImportModal({
                     {stats.invalidCount} invalid · {stats.ambiguousCount} review
                   </div>
                 </div>
-                <div className="p-3 bg-slate-50 border border-slate-200 rounded-lg">
+                <div className="p-3 bg-[#F7F8F6] border border-slate-200 rounded-lg">
                   <div className="text-slate-500">Selected Net Preview</div>
-                  <div className="text-xs font-mono tabular-nums text-slate-900 mt-1">
+                  <div className="text-xs font-mono tabular-nums text-[#0F1E36] mt-1 font-semibold">
                     +{formatCurrency(stats.incomeTotal, settings.currency)} / -
                     {formatCurrency(stats.expenseTotal, settings.currency)}
                   </div>
@@ -694,8 +703,8 @@ export function ImportModal({
                       onClick={() => setFilterTab(tabKey)}
                       className={`px-3 py-1.5 rounded-md font-medium transition-colors whitespace-nowrap ${
                         filterTab === tabKey
-                          ? 'bg-white text-slate-900 shadow-sm'
-                          : 'text-slate-600 hover:text-slate-900'
+                          ? 'bg-white text-[#0F1E36] shadow-sm'
+                          : 'text-slate-600 hover:text-[#0F1E36]'
                       }`}
                     >
                       {tabLabel}
@@ -715,7 +724,7 @@ export function ImportModal({
                         }))
                       );
                     }}
-                    className="font-medium text-emerald-700 hover:underline"
+                    className="font-medium text-emerald-700 hover:underline whitespace-nowrap"
                   >
                     Select Non-Duplicate Valid
                   </button>
@@ -725,14 +734,14 @@ export function ImportModal({
                       setConfirmedReadyToSave(false);
                       setCandidates((prev) => prev.map((c) => ({ ...c, included: false })));
                     }}
-                    className="font-medium text-slate-600 hover:underline"
+                    className="font-medium text-slate-600 hover:underline whitespace-nowrap"
                   >
                     Deselect All
                   </button>
                   <button
                     type="button"
                     onClick={() => setStep('map')}
-                    className="font-medium text-[#0F294A] hover:underline"
+                    className="font-medium text-[#0F294A] hover:underline whitespace-nowrap"
                   >
                     Edit Column Mapping
                   </button>
@@ -743,17 +752,17 @@ export function ImportModal({
               <div className="border border-slate-200 rounded-xl overflow-hidden">
                 <div className="overflow-x-auto max-h-96">
                   <table className="w-full text-left border-collapse text-xs">
-                    <thead className="bg-slate-50 border-b border-slate-200 text-slate-500 sticky top-0 z-10">
+                    <thead className="bg-[#F7F8F6] border-b border-slate-200 text-slate-500 sticky top-0 z-10">
                       <tr>
                         <th className="py-2 px-3">Save</th>
                         <th className="py-2 px-3">Row</th>
                         <th className="py-2 px-3">Date</th>
-                        <th className="py-2 px-3">Counterparty & Description</th>
+                        <th className="py-2 px-3">Counterparty &amp; Description</th>
                         <th className="py-2 px-3">Reference</th>
                         <th className="py-2 px-3">Type</th>
                         <th className="py-2 px-3">Category</th>
                         <th className="py-2 px-3 text-right">Amount</th>
-                        <th className="py-2 px-3">Status & Flags</th>
+                        <th className="py-2 px-3">Status &amp; Flags</th>
                       </tr>
                     </thead>
                     <tbody className="divide-y divide-slate-100">
@@ -839,11 +848,12 @@ export function ImportModal({
                                   }
                                   className="w-28 px-2 py-1 border border-slate-200 rounded text-xs font-mono bg-white"
                                 />
-                                {row.originalReference && row.originalReference !== row.reference && (
-                                  <div className="text-[10px] text-slate-500 font-mono">
-                                    Orig: {row.originalReference}
-                                  </div>
-                                )}
+                                {row.originalReference &&
+                                  row.originalReference !== row.reference && (
+                                    <div className="text-[10px] text-slate-500 font-mono">
+                                      Orig: {row.originalReference}
+                                    </div>
+                                  )}
                               </td>
                               <td className="py-2 px-3 align-top space-y-1">
                                 <select
@@ -950,7 +960,7 @@ export function ImportModal({
               </div>
 
               {/* Explicit Confirmation Gate */}
-              <label className="flex items-start gap-2.5 p-3.5 bg-slate-50 border border-slate-200 rounded-xl text-xs text-slate-800 cursor-pointer">
+              <label className="flex items-start gap-2.5 p-3.5 bg-[#F7F8F6] border border-slate-200 rounded-xl text-xs text-slate-800 cursor-pointer">
                 <input
                   type="checkbox"
                   checked={confirmedReadyToSave}
@@ -990,7 +1000,7 @@ export function ImportModal({
               <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 text-xs">
                 <div className="p-4 bg-white border border-slate-200 rounded-xl">
                   <div className="text-slate-500">Rows Parsed from File</div>
-                  <div className="text-xl font-bold font-mono tabular-nums text-slate-900 mt-1">
+                  <div className="text-xl font-bold font-mono tabular-nums text-[#0F1E36] mt-1">
                     {importSummary.totalRowsParsed}
                   </div>
                 </div>
@@ -1014,7 +1024,7 @@ export function ImportModal({
                 </div>
               </div>
 
-              <div className="p-4 bg-slate-50 border border-slate-200 rounded-xl grid grid-cols-1 sm:grid-cols-3 gap-4 text-xs">
+              <div className="p-4 bg-[#F7F8F6] border border-slate-200 rounded-xl grid grid-cols-1 sm:grid-cols-3 gap-4 text-xs">
                 <div>
                   <div className="text-slate-500">Saved Income Total</div>
                   <div className="font-mono font-semibold text-emerald-700 tabular-nums mt-0.5">
@@ -1023,7 +1033,7 @@ export function ImportModal({
                 </div>
                 <div>
                   <div className="text-slate-500">Saved Expense Total</div>
-                  <div className="font-mono font-semibold text-slate-900 tabular-nums mt-0.5">
+                  <div className="font-mono font-semibold text-[#0F1E36] tabular-nums mt-0.5">
                     -{formatCurrency(importSummary.totalExpenseSaved, settings.currency)}
                   </div>
                 </div>
@@ -1039,7 +1049,7 @@ export function ImportModal({
         </div>
 
         {/* Footer Actions */}
-        <div className="px-5 py-4 border-t border-slate-200 flex items-center justify-between gap-3 shrink-0 bg-white">
+        <div className="px-5 py-4 border-t border-slate-200/80 flex items-center justify-between gap-3 shrink-0 bg-white">
           <div className="text-xs text-slate-500">
             {step === 'review' &&
               'No rows are silently discarded. Unchecked or invalid rows stay excluded from your ledger.'}
@@ -1061,7 +1071,7 @@ export function ImportModal({
                 <button
                   type="button"
                   onClick={() => setStep('upload')}
-                  className="flex items-center gap-1.5 px-3.5 py-2 text-xs font-medium text-slate-700 bg-white border border-slate-200 rounded-lg hover:bg-slate-50"
+                  className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-medium text-slate-700 bg-white border border-slate-200 rounded-lg hover:bg-slate-50"
                 >
                   <ArrowLeft className="w-3.5 h-3.5" />
                   <span>Back</span>
@@ -1069,9 +1079,9 @@ export function ImportModal({
                 <button
                   type="button"
                   onClick={handleProceedToPreview}
-                  className="flex items-center gap-1.5 px-4 py-2 text-xs font-medium text-white bg-[#0F294A] rounded-lg hover:bg-slate-800"
+                  className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-semibold text-white bg-[#0F294A] rounded-lg hover:bg-[#17365E] whitespace-nowrap"
                 >
-                  <span>Preview & Validate Rows</span>
+                  <span>Preview &amp; Validate Rows</span>
                   <ArrowRight className="w-3.5 h-3.5" />
                 </button>
               </>
@@ -1082,7 +1092,7 @@ export function ImportModal({
                 <button
                   type="button"
                   onClick={() => setStep('map')}
-                  className="flex items-center gap-1.5 px-3.5 py-2 text-xs font-medium text-slate-700 bg-white border border-slate-200 rounded-lg hover:bg-slate-50"
+                  className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-medium text-slate-700 bg-white border border-slate-200 rounded-lg hover:bg-slate-50"
                 >
                   <ArrowLeft className="w-3.5 h-3.5" />
                   <span>Map Columns</span>
@@ -1091,7 +1101,7 @@ export function ImportModal({
                   type="button"
                   disabled={saving || validSelected.length === 0 || !confirmedReadyToSave}
                   onClick={handleConfirmImport}
-                  className="flex items-center gap-1.5 px-4 py-2 text-xs font-medium text-white bg-emerald-600 rounded-lg hover:bg-emerald-700 disabled:opacity-50"
+                  className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-semibold text-white bg-emerald-700 rounded-lg hover:bg-emerald-800 disabled:opacity-50 whitespace-nowrap"
                 >
                   <FileCheck2 className="w-3.5 h-3.5" />
                   <span>
@@ -1114,16 +1124,16 @@ export function ImportModal({
                       onOpenReconciliation();
                       onClose();
                     }}
-                    className="flex items-center gap-1.5 px-4 py-2 text-xs font-medium text-[#0F294A] bg-slate-100 border border-slate-200 rounded-lg hover:bg-slate-200"
+                    className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-medium text-[#0F294A] bg-slate-100 border border-slate-200 rounded-lg hover:bg-slate-200 whitespace-nowrap"
                   >
                     <GitCompareArrows className="w-3.5 h-3.5" />
-                    <span>Open Bank & POS Reconciliation</span>
+                    <span>Open Bank &amp; POS Reconciliation</span>
                   </button>
                 )}
                 <button
                   type="button"
                   onClick={onClose}
-                  className="px-4 py-2 text-xs font-medium text-white bg-emerald-600 rounded-lg hover:bg-emerald-700"
+                  className="px-4 py-2 text-xs font-semibold text-white bg-emerald-700 rounded-lg hover:bg-emerald-800"
                 >
                   Done
                 </button>

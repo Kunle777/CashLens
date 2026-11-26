@@ -11,12 +11,18 @@ import {
   YAxis,
 } from 'recharts';
 import {
+  AlertCircle,
   AlertTriangle,
   ArrowRight,
+  ChevronDown,
+  ChevronUp,
   Info,
   MessageSquarePlus,
+  Plus,
   RefreshCw,
+  ShieldCheck,
   Sparkles,
+  Upload,
 } from 'lucide-react';
 import {
   assessDataCompleteness,
@@ -31,7 +37,7 @@ import {
   generateFinancialAlerts,
 } from '../lib/finance';
 import { isLocalPreviewBusinessId, isRegisteredBusinessId } from '../data/demoBusiness';
-import { parseApiJsonResponse } from '../lib/apiClient';
+import { parseApiJsonResponse, resolveApiUrl } from '../lib/apiClient';
 import { getCurrentUserIdToken } from '../lib/firebase';
 import type {
   Business,
@@ -129,8 +135,9 @@ export function OverviewPage({
           payables,
         };
       }
-      const res = await fetch('/api/ai/weekly-insight', {
+      const res = await fetch(resolveApiUrl('/api/ai/weekly-insight'), {
         method: 'POST',
+        credentials: 'same-origin',
         headers,
         body: JSON.stringify(bodyPayload),
       });
@@ -153,6 +160,7 @@ export function OverviewPage({
 
   const kpiCards: Array<{
     key: MetricDerivation['key'];
+    group: 'cash' | 'credit';
     label: string;
     value: string;
     basis: string;
@@ -161,19 +169,21 @@ export function OverviewPage({
   }> = [
     {
       key: 'recordedCashPosition',
-      label: 'Recorded Cash Position',
+      group: 'cash',
+      label: 'Cash Position',
       value: formatCurrency(metrics.recordedCashPosition, cur),
       basis: `Opening (${formatCompactCurrency(metrics.openingCashBalance, cur)}) + Net Cash Movement`,
       tone:
         metrics.recordedCashPosition < settings.lowCashThreshold
           ? 'text-red-700'
-          : 'text-slate-900',
+          : 'text-[#0F1E36]',
     },
     {
       key: 'totalIncome',
-      label: 'Total Income (Cash Received)',
+      group: 'cash',
+      label: 'Money Received',
       value: formatCurrency(metrics.totalMoneyReceived, cur),
-      basis: `${metrics.settledInflowCount} valid inflows · ${metrics.periodLabel}`,
+      basis: `${metrics.settledInflowCount} valid cash inflows · ${metrics.periodLabel}`,
       deltaText:
         comparison.incomeDeltaPct !== null
           ? `${comparison.incomeDeltaPct >= 0 ? '+' : ''}${comparison.incomeDeltaPct}% vs ${comparison.previousPeriod.label}`
@@ -182,61 +192,73 @@ export function OverviewPage({
     },
     {
       key: 'totalExpenses',
-      label: 'Total Expenses (Cash Spent)',
+      group: 'cash',
+      label: 'Expenses Paid',
       value: formatCurrency(metrics.totalMoneySpent, cur),
-      basis: `${metrics.settledOutflowCount} valid outflows · ${metrics.periodLabel}`,
+      basis: `${metrics.settledOutflowCount} valid cash outflows · ${metrics.periodLabel}`,
       deltaText:
         comparison.expenseDeltaPct !== null
           ? `${comparison.expenseDeltaPct >= 0 ? '+' : ''}${comparison.expenseDeltaPct}% vs ${comparison.previousPeriod.label}`
           : undefined,
-      tone: 'text-slate-900',
+      tone: 'text-[#0F1E36]',
     },
     {
       key: 'netCashMovement',
+      group: 'cash',
       label: 'Net Cash Movement',
       value: `${metrics.netCashMovement >= 0 ? '+' : ''}${formatCurrency(metrics.netCashMovement, cur)}`,
-      basis: 'Total income minus total expenses (cash flow, not profit)',
+      basis: 'Cash received minus cash paid (liquidity change, not profit)',
       tone: metrics.netCashMovement >= 0 ? 'text-emerald-700' : 'text-red-700',
     },
     {
       key: 'outstandingReceivables',
-      label: 'Outstanding Customer Receivables',
+      group: 'credit',
+      label: 'Outstanding Receivables',
       value: formatCurrency(metrics.outstandingReceivables, cur),
       basis:
         metrics.overdueReceivables > 0
-          ? `${metrics.pendingReceivableCount} open invoices · ${formatCurrency(metrics.overdueReceivables, cur)} overdue`
-          : `${metrics.pendingReceivableCount} open customer invoices`,
-      tone: metrics.overdueReceivables > 0 ? 'text-amber-700' : 'text-slate-900',
+          ? `${metrics.pendingReceivableCount} unpaid invoices · ${formatCurrency(metrics.overdueReceivables, cur)} overdue`
+          : `${metrics.pendingReceivableCount} unpaid customer invoices · Not in cash`,
+      tone: metrics.overdueReceivables > 0 ? 'text-amber-700' : 'text-[#0F1E36]',
     },
     {
       key: 'outstandingPayables',
-      label: 'Outstanding Supplier Payables',
+      group: 'credit',
+      label: 'Outstanding Payables',
       value: formatCurrency(metrics.outstandingPayables, cur),
-      basis: `${metrics.pendingPayableCount} unpaid supplier & payroll bills`,
-      tone: 'text-slate-900',
+      basis: `${metrics.pendingPayableCount} unpaid supplier & payroll bills · Not yet spent`,
+      tone: 'text-[#0F1E36]',
     },
   ];
+
+  const isLowCash = metrics.recordedCashPosition < settings.lowCashThreshold;
 
   return (
     <div className="space-y-6">
       {/* Page Title & Quick Actions */}
-      <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4">
+      <div className="flex flex-col md:flex-row md:items-end justify-between gap-4">
         <div>
-          <h1 className="text-xl sm:text-2xl font-bold text-slate-900 tracking-tight">
+          <div className="flex items-center gap-2 text-xs font-medium text-slate-500">
+            <span>{settings.name}</span>
+            <span aria-hidden="true">·</span>
+            <span className="tabular-nums">
+              {metrics.periodLabel} ({formatDisplayDate(metrics.startDate)} –{' '}
+              {formatDisplayDate(metrics.endDate)})
+            </span>
+          </div>
+          <h1 className="text-xl sm:text-2xl font-bold text-[#0F1E36] tracking-tight mt-1">
             Financial Overview
           </h1>
-          <p className="text-sm text-slate-500 mt-0.5">
-            {metrics.periodLabel} ({formatDisplayDate(metrics.startDate)} –{' '}
-            {formatDisplayDate(metrics.endDate)}) · Cash-basis liquidity excludes unpaid invoices,
-            internal transfers, and voided entries.
+          <p className="text-xs sm:text-sm text-slate-500 mt-1">
+            Cash-basis liquidity excludes unpaid invoices, internal transfers, and voided entries.
           </p>
         </div>
 
-        <div className="flex flex-wrap items-center gap-2.5 shrink-0">
+        <div className="flex flex-wrap items-center gap-2 shrink-0">
           <button
             type="button"
             onClick={onOpenConversationalEntry}
-            className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-medium text-emerald-800 bg-emerald-50 border border-emerald-200 rounded-lg hover:bg-emerald-100 transition-colors whitespace-nowrap"
+            className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-medium text-emerald-800 bg-emerald-50/90 border border-emerald-200/90 rounded-lg hover:bg-emerald-100/80 transition-colors whitespace-nowrap shrink-0"
           >
             <MessageSquarePlus className="w-3.5 h-3.5" />
             <span>Quick Entry (AI)</span>
@@ -244,103 +266,129 @@ export function OverviewPage({
           <button
             type="button"
             onClick={onOpenImportModal}
-            className="px-3.5 py-2 text-xs font-medium text-slate-700 bg-white border border-slate-200 rounded-lg hover:bg-slate-50 transition-colors whitespace-nowrap"
+            className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-medium text-slate-700 bg-white border border-slate-200 rounded-lg hover:bg-slate-50 transition-colors whitespace-nowrap shrink-0"
           >
-            Import CSV / Excel
+            <Upload className="w-3.5 h-3.5 text-slate-500" />
+            <span>Import CSV / Excel</span>
           </button>
           <button
             type="button"
             onClick={onOpenAddModal}
-            className="px-4 py-2 text-xs font-medium text-white bg-[#0F294A] rounded-lg hover:bg-slate-800 transition-colors whitespace-nowrap"
+            className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-semibold text-white bg-[#0F294A] rounded-lg hover:bg-[#17365E] transition-colors whitespace-nowrap shrink-0"
           >
-            Add Transaction
+            <Plus className="w-3.5 h-3.5" />
+            <span>Add Transaction</span>
           </button>
         </div>
       </div>
 
       {/* Data Completeness Warning if Incomplete */}
       {!completeness.isComplete && (
-        <div className="p-3.5 bg-amber-50 border border-amber-200 rounded-xl flex flex-col sm:flex-row sm:items-center justify-between gap-2 text-xs text-amber-900">
-          <div>
-            <strong>Incomplete Data Detected:</strong> {completeness.summary}{' '}
-            {completeness.issues[0]?.reason}
+        <div className="p-3.5 bg-amber-50/75 border border-amber-200/90 rounded-xl flex flex-col sm:flex-row sm:items-center justify-between gap-2 text-xs text-amber-950">
+          <div className="flex items-start gap-2">
+            <AlertTriangle className="w-4 h-4 text-amber-700 shrink-0 mt-0.5" />
+            <div>
+              <strong className="font-semibold">Incomplete Record Notice:</strong>{' '}
+              {completeness.summary} {completeness.issues[0]?.reason}
+            </div>
           </div>
           <button
             type="button"
             onClick={() => onNavigate('transactions')}
-            className="font-semibold text-[#0F294A] hover:underline whitespace-nowrap shrink-0"
+            className="font-semibold text-[#0F294A] hover:underline whitespace-nowrap shrink-0 self-start sm:self-center"
           >
             Inspect Records
           </button>
         </div>
       )}
 
-      {/* 6 Core Financial Metrics with Calculation Explanations */}
-      <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-3 gap-4">
-        {kpiCards.map((card) => {
-          const derivation = metrics.derivations[card.key];
-          const isExpanded = expandedMetric === card.key;
-          return (
-            <div
-              key={card.key}
-              className="bg-white border border-slate-200 rounded-xl p-5 flex flex-col justify-between"
-            >
-              <div>
-                <div className="flex items-center justify-between gap-2">
-                  <span className="text-xs font-medium text-slate-500">{card.label}</span>
-                  <button
-                    type="button"
-                    onClick={() => setExpandedMetric(isExpanded ? null : card.key)}
-                    aria-label={`Explain ${card.label}`}
-                    className="inline-flex items-center gap-1 text-[11px] font-medium text-slate-500 hover:text-slate-900"
-                  >
-                    <Info className="w-3.5 h-3.5" />
-                    <span>{isExpanded ? 'Hide math' : 'How calculated'}</span>
-                  </button>
-                </div>
+      {/* 6 Structured KPI Cards: Cash-Basis Position vs Unpaid Obligations */}
+      <section aria-label="Key financial indicators" className="space-y-3">
+        <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-3 gap-4">
+          {kpiCards.map((card) => {
+            const derivation = metrics.derivations[card.key];
+            const isExpanded = expandedMetric === card.key;
+            const isCashSpotlight = card.key === 'recordedCashPosition';
 
-                <div
-                  className={`text-2xl font-bold tracking-tight mt-2 tabular-nums font-mono ${card.tone}`}
-                >
-                  {card.value}
-                </div>
-
-                <div className="text-xs text-slate-500 mt-2 leading-relaxed">
-                  {card.basis}
-                  {card.deltaText && (
-                    <span className="block text-[11px] text-slate-600 mt-0.5 tabular-nums">
-                      {card.deltaText}
+            return (
+              <div
+                key={card.key}
+                className={`bg-white rounded-xl p-5 flex flex-col justify-between transition-colors ${
+                  isCashSpotlight
+                    ? isLowCash
+                      ? 'border border-red-200 shadow-[0_1px_2px_rgba(185,28,28,0.04)]'
+                      : 'border border-emerald-200/90 shadow-[0_1px_2px_rgba(4,120,87,0.05)]'
+                    : 'border border-slate-200/90 shadow-[0_1px_2px_rgba(15,23,42,0.03)]'
+                }`}
+              >
+                <div>
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-xs font-medium text-slate-500">
+                      {card.label}
+                      {card.group === 'credit' && (
+                        <span className="text-slate-400 font-normal"> · Credit</span>
+                      )}
                     </span>
-                  )}
+                    <button
+                      type="button"
+                      onClick={() => setExpandedMetric(isExpanded ? null : card.key)}
+                      aria-expanded={isExpanded}
+                      aria-label={`Explain ${card.label}`}
+                      className="inline-flex items-center gap-1 text-[11px] font-medium text-slate-500 hover:text-[#0F1E36] whitespace-nowrap"
+                    >
+                      <Info className="w-3.5 h-3.5" />
+                      <span>{isExpanded ? 'Hide math' : 'How calculated'}</span>
+                      {isExpanded ? (
+                        <ChevronUp className="w-3 h-3" />
+                      ) : (
+                        <ChevronDown className="w-3 h-3" />
+                      )}
+                    </button>
+                  </div>
+
+                  <div
+                    className={`text-2xl font-bold tracking-tight mt-2.5 tabular-nums font-mono ${card.tone}`}
+                  >
+                    {card.value}
+                  </div>
+
+                  <div className="text-xs text-slate-500 mt-2 leading-relaxed">
+                    {card.basis}
+                    {card.deltaText && (
+                      <span className="block text-[11px] font-medium text-slate-600 mt-1 tabular-nums">
+                        {card.deltaText}
+                      </span>
+                    )}
+                  </div>
                 </div>
+
+                {isExpanded && (
+                  <div className="mt-3.5 pt-3 border-t border-slate-100 text-[11px] text-slate-600 space-y-1.5 leading-relaxed">
+                    <div className="font-semibold text-[#0F1E36] font-mono">{derivation.formula}</div>
+                    <p>{derivation.explanation}</p>
+                    <div className="text-slate-500">{derivation.accountingNote}</div>
+                  </div>
+                )}
               </div>
+            );
+          })}
+        </div>
+      </section>
 
-              {isExpanded && (
-                <div className="mt-3 pt-3 border-t border-slate-100 text-[11px] text-slate-600 space-y-1.5 leading-relaxed">
-                  <div className="font-semibold text-slate-800">{derivation.formula}</div>
-                  <p>{derivation.explanation}</p>
-                  <div className="text-slate-500">{derivation.accountingNote}</div>
-                </div>
-              )}
-            </div>
-          );
-        })}
-      </div>
-
-      {/* Charts Row */}
+      {/* Cash Position Trend & Income vs Expense Charts */}
       <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
-        <div className="bg-white border border-slate-200 rounded-xl p-5">
-          <div className="flex items-center justify-between mb-4">
+        <div className="bg-white border border-slate-200/90 shadow-[0_1px_2px_rgba(15,23,42,0.03)] rounded-xl p-5">
+          <div className="flex items-start justify-between gap-3 mb-4">
             <div>
-              <h2 className="text-sm font-semibold text-slate-900">Recorded Cash Position Trend</h2>
+              <h2 className="text-sm font-semibold text-[#0F1E36]">Recorded Cash Position Trend</h2>
               <p className="text-xs text-slate-500 mt-0.5">
-                Cumulative cash trajectory across {metrics.periodLabel}
+                Cumulative recorded cash trajectory across {metrics.periodLabel}
               </p>
             </div>
             <button
               type="button"
               onClick={() => onNavigate('cashflow')}
-              className="text-xs font-medium text-emerald-700 hover:underline whitespace-nowrap"
+              className="text-xs font-medium text-emerald-700 hover:underline whitespace-nowrap shrink-0"
             >
               View Forecast
             </button>
@@ -348,12 +396,18 @@ export function OverviewPage({
           <div className="h-64 w-full">
             <ResponsiveContainer width="100%" height="100%">
               <AreaChart data={timeline} margin={{ top: 8, right: 12, left: 0, bottom: 0 }}>
-                <CartesianGrid strokeDasharray="3 3" stroke="#E2E8F0" vertical={false} />
+                <defs>
+                  <linearGradient id="cashAreaFill" x1="0" y1="0" x2="0" y2="1">
+                    <stop offset="0%" stopColor="#0F294A" stopOpacity={0.14} />
+                    <stop offset="100%" stopColor="#0F294A" stopOpacity={0.01} />
+                  </linearGradient>
+                </defs>
+                <CartesianGrid strokeDasharray="3 3" stroke="#E5E7EB" vertical={false} />
                 <XAxis
                   dataKey="label"
                   tick={{ fontSize: 11, fill: '#64748B' }}
                   tickLine={false}
-                  axisLine={{ stroke: '#E2E8F0' }}
+                  axisLine={{ stroke: '#E5E7EB' }}
                 />
                 <YAxis
                   tickFormatter={(v) => formatCompactCurrency(Number(v), cur)}
@@ -368,6 +422,7 @@ export function OverviewPage({
                     borderRadius: '8px',
                     border: '1px solid #E2E8F0',
                     fontSize: '12px',
+                    boxShadow: '0 4px 12px rgba(15, 23, 42, 0.06)',
                   }}
                 />
                 <Area
@@ -375,39 +430,50 @@ export function OverviewPage({
                   dataKey="cashBalance"
                   stroke="#0F294A"
                   strokeWidth={2}
-                  fill="#E2E8F0"
-                  fillOpacity={0.45}
+                  fill="url(#cashAreaFill)"
                 />
               </AreaChart>
             </ResponsiveContainer>
           </div>
         </div>
 
-        <div className="bg-white border border-slate-200 rounded-xl p-5">
-          <div className="flex items-center justify-between mb-4">
+        <div className="bg-white border border-slate-200/90 shadow-[0_1px_2px_rgba(15,23,42,0.03)] rounded-xl p-5">
+          <div className="flex items-start justify-between gap-3 mb-4">
             <div>
-              <h2 className="text-sm font-semibold text-slate-900">Income vs Expenses</h2>
+              <h2 className="text-sm font-semibold text-[#0F1E36]">Income vs Expenses</h2>
               <p className="text-xs text-slate-500 mt-0.5">
-                Monthly recorded cash inflows compared against recorded cash outflows
+                Monthly cash received compared against cash expenses paid
               </p>
             </div>
-            <button
-              type="button"
-              onClick={() => onNavigate('reports')}
-              className="text-xs font-medium text-emerald-700 hover:underline whitespace-nowrap"
-            >
-              Summary Report
-            </button>
+            <div className="flex items-center gap-3 shrink-0">
+              <div className="hidden sm:flex items-center gap-3 text-[11px] text-slate-600">
+                <span className="inline-flex items-center gap-1.5">
+                  <span className="w-2.5 h-2.5 rounded-xs bg-[#059669]" aria-hidden="true" />
+                  <span>Income</span>
+                </span>
+                <span className="inline-flex items-center gap-1.5">
+                  <span className="w-2.5 h-2.5 rounded-xs bg-[#0F294A]" aria-hidden="true" />
+                  <span>Expenses</span>
+                </span>
+              </div>
+              <button
+                type="button"
+                onClick={() => onNavigate('reports')}
+                className="text-xs font-medium text-emerald-700 hover:underline whitespace-nowrap"
+              >
+                Summary Report
+              </button>
+            </div>
           </div>
           <div className="h-64 w-full">
             <ResponsiveContainer width="100%" height="100%">
               <BarChart data={monthlyData} margin={{ top: 8, right: 12, left: 0, bottom: 0 }}>
-                <CartesianGrid strokeDasharray="3 3" stroke="#E2E8F0" vertical={false} />
+                <CartesianGrid strokeDasharray="3 3" stroke="#E5E7EB" vertical={false} />
                 <XAxis
                   dataKey="monthLabel"
                   tick={{ fontSize: 11, fill: '#64748B' }}
                   tickLine={false}
-                  axisLine={{ stroke: '#E2E8F0' }}
+                  axisLine={{ stroke: '#E5E7EB' }}
                 />
                 <YAxis
                   tickFormatter={(v) => formatCompactCurrency(Number(v), cur)}
@@ -419,12 +485,13 @@ export function OverviewPage({
                 <Tooltip
                   formatter={(value, name) => [
                     formatCurrency(Number(value), cur),
-                    name === 'received' ? 'Income Received' : 'Expenses Spent',
+                    name === 'received' ? 'Income Received' : 'Expenses Paid',
                   ]}
                   contentStyle={{
                     borderRadius: '8px',
                     border: '1px solid #E2E8F0',
                     fontSize: '12px',
+                    boxShadow: '0 4px 12px rgba(15, 23, 42, 0.06)',
                   }}
                 />
                 <Bar dataKey="received" name="received" fill="#059669" radius={[4, 4, 0, 0]} />
@@ -435,21 +502,25 @@ export function OverviewPage({
         </div>
       </div>
 
-      {/* AI Weekly Insight + Financial Alerts */}
+      {/* Executive AI Weekly Briefing + Financial Alerts */}
       <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
-        <div className="lg:col-span-2 bg-white border border-slate-200 rounded-xl p-5 flex flex-col justify-between">
+        <div className="lg:col-span-2 bg-white border border-slate-200/90 shadow-[0_1px_2px_rgba(15,23,42,0.03)] rounded-xl p-5 flex flex-col justify-between">
           <div>
-            <div className="flex items-center justify-between gap-3 pb-3 border-b border-slate-100">
-              <div className="flex items-center gap-2">
-                <Sparkles className="w-4 h-4 text-emerald-700" />
-                <h2 className="text-sm font-semibold text-slate-900">AI-Generated Weekly Insight</h2>
-                <span className="text-xs text-slate-400">· Grounded in {metrics.periodLabel}</span>
+            <div className="flex items-center justify-between gap-3 pb-3.5 border-b border-slate-100">
+              <div className="flex items-center gap-2 min-w-0">
+                <Sparkles className="w-4 h-4 text-emerald-700 shrink-0" />
+                <h2 className="text-sm font-semibold text-[#0F1E36] truncate">
+                  AI-Generated Weekly Insight
+                </h2>
+                <span className="hidden sm:inline text-xs text-slate-400 whitespace-nowrap">
+                  · Grounded in {metrics.periodLabel}
+                </span>
               </div>
               <button
                 type="button"
                 onClick={fetchWeeklyInsight}
                 disabled={insightLoading}
-                className="flex items-center gap-1.5 px-2.5 py-1 text-xs font-medium text-slate-600 hover:text-slate-900 border border-slate-200 rounded-md hover:bg-slate-50 transition-colors disabled:opacity-50"
+                className="inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-medium text-slate-600 hover:text-[#0F1E36] bg-[#F7F8F6] border border-slate-200 rounded-lg hover:bg-slate-100 transition-colors disabled:opacity-50 whitespace-nowrap shrink-0"
               >
                 <RefreshCw className={`w-3.5 h-3.5 ${insightLoading ? 'animate-spin' : ''}`} />
                 <span>Refresh</span>
@@ -457,7 +528,7 @@ export function OverviewPage({
             </div>
 
             {insightLoading && (
-              <div className="py-6 space-y-3">
+              <div className="py-6 space-y-3" aria-busy="true">
                 <div className="h-4 bg-slate-100 rounded w-3/4 animate-pulse" />
                 <div className="h-3 bg-slate-100 rounded w-full animate-pulse" />
                 <div className="h-3 bg-slate-100 rounded w-5/6 animate-pulse" />
@@ -466,9 +537,13 @@ export function OverviewPage({
 
             {!insightLoading && insightError && (
               <div className="py-5 space-y-2">
-                <p className="text-sm font-medium text-red-700">{insightError}</p>
-                <p className="text-xs text-slate-500">
-                  Your financial calculations and charts above remain active from verified ledger records.
+                <div className="flex items-start gap-2 text-xs font-medium text-red-700">
+                  <AlertCircle className="w-4 h-4 shrink-0 mt-0.5" />
+                  <span>{insightError}</span>
+                </div>
+                <p className="text-xs text-slate-500 pl-6 leading-relaxed">
+                  Your verified ledger metrics, cash balances, and charts above remain active from
+                  deterministic records.
                 </p>
               </div>
             )}
@@ -476,23 +551,33 @@ export function OverviewPage({
             {!insightLoading && !insightError && insight && (
               <div className="mt-4 space-y-4">
                 <div>
-                  <h3 className="text-sm font-semibold text-slate-900">{insight.headline}</h3>
-                  <p className="text-sm text-slate-600 mt-1 leading-relaxed">{insight.summary}</p>
-                  <p className="text-xs text-slate-500 mt-1.5">{insight.cashMovementNote}</p>
+                  <h3 className="text-sm font-semibold text-[#0F1E36] leading-snug">
+                    {insight.headline}
+                  </h3>
+                  <p className="text-xs sm:text-[13px] text-slate-600 mt-1.5 leading-relaxed">
+                    {insight.summary}
+                  </p>
+                  <p className="text-xs text-slate-500 mt-2 leading-relaxed">
+                    {insight.cashMovementNote}
+                  </p>
                 </div>
 
-                <div className="grid grid-cols-1 md:grid-cols-2 gap-4 pt-2 border-t border-slate-100">
+                <div className="grid grid-cols-1 md:grid-cols-2 gap-5 pt-4 border-t border-slate-100">
                   <div>
-                    <div className="text-xs font-semibold text-slate-700 mb-1.5">Key Cash Drivers</div>
-                    <ul className="space-y-1.5 text-xs text-slate-600 list-disc pl-4">
+                    <div className="text-[11px] font-semibold uppercase tracking-wide text-slate-500 mb-2">
+                      Observed Cash Drivers
+                    </div>
+                    <ul className="space-y-1.5 text-xs text-slate-700 list-disc pl-4 leading-relaxed">
                       {insight.keyDrivers.map((item, idx) => (
                         <li key={idx}>{item}</li>
                       ))}
                     </ul>
                   </div>
                   <div>
-                    <div className="text-xs font-semibold text-slate-700 mb-1.5">Recommended Actions</div>
-                    <ul className="space-y-1.5 text-xs text-slate-600 list-disc pl-4">
+                    <div className="text-[11px] font-semibold uppercase tracking-wide text-emerald-800 mb-2">
+                      Recommended Actions
+                    </div>
+                    <ul className="space-y-1.5 text-xs text-slate-700 list-disc pl-4 leading-relaxed">
                       {insight.recommendedActions.map((item, idx) => (
                         <li key={idx}>{item}</li>
                       ))}
@@ -503,47 +588,46 @@ export function OverviewPage({
             )}
 
             {!insightLoading && !insightError && !insight && (
-              <p className="py-6 text-sm text-slate-500">
-                Add or import transactions to generate a tailored weekly cash-flow briefing.
+              <p className="py-6 text-xs sm:text-sm text-slate-500">
+                Add manual transactions or import a bank/POS statement to generate a tailored weekly
+                cash-flow briefing.
               </p>
             )}
           </div>
 
-          <div className="pt-4 mt-4 border-t border-slate-100 flex items-center justify-between">
-            <span className="text-xs text-slate-500">
-              Want to explore specific invoices or cost increases?
+          <div className="pt-4 mt-5 border-t border-slate-100 flex flex-wrap items-center justify-between gap-3">
+            <span className="inline-flex items-center gap-1.5 text-xs text-slate-500">
+              <ShieldCheck className="w-3.5 h-3.5 text-emerald-700 shrink-0" />
+              <span>Numbers verified by the CashLens ledger engine before briefing.</span>
             </span>
             <button
               type="button"
               onClick={() => onNavigate('analyst')}
-              className="flex items-center gap-1 text-xs font-semibold text-emerald-700 hover:text-emerald-800 whitespace-nowrap"
+              className="inline-flex items-center gap-1 text-xs font-semibold text-emerald-700 hover:text-emerald-800 whitespace-nowrap"
             >
-              <span>Open AI Analyst</span>
+              <span>Investigate in AI Analyst</span>
               <ArrowRight className="w-3.5 h-3.5" />
             </button>
           </div>
         </div>
 
         {/* Financial Alerts & Review Flags */}
-        <div className="bg-white border border-slate-200 rounded-xl p-5 flex flex-col">
-          <div className="flex items-center justify-between pb-3 border-b border-slate-100">
-            <h2 className="text-sm font-semibold text-slate-900">Financial Alerts</h2>
+        <div className="bg-white border border-slate-200/90 shadow-[0_1px_2px_rgba(15,23,42,0.03)] rounded-xl p-5 flex flex-col">
+          <div className="flex items-center justify-between pb-3.5 border-b border-slate-100">
+            <h2 className="text-sm font-semibold text-[#0F1E36]">Financial Alerts</h2>
             <span className="text-xs text-slate-500 tabular-nums">
               {alerts.length} active{anomalies.length > 0 ? ` · ${anomalies.length} review` : ''}
             </span>
           </div>
 
-          <div className="mt-3 space-y-3 flex-1">
+          <div className="divide-y divide-slate-100 flex-1 mt-1">
             {alerts.length === 0 ? (
-              <p className="text-xs text-slate-500 py-6 text-center">
+              <p className="text-xs text-slate-500 py-8 text-center">
                 Cash buffer, receivables, and patterns look steady for this period.
               </p>
             ) : (
               alerts.map((alert) => (
-                <div
-                  key={alert.id}
-                  className="p-3 rounded-lg border border-slate-200 bg-slate-50/70 space-y-1.5"
-                >
+                <div key={alert.id} className="py-3.5 first:pt-3 last:pb-1 space-y-1">
                   <div className="flex items-start gap-2">
                     <AlertTriangle
                       className={`w-4 h-4 shrink-0 mt-0.5 ${
@@ -551,17 +635,19 @@ export function OverviewPage({
                           ? 'text-red-600'
                           : alert.severity === 'warning'
                             ? 'text-amber-600'
-                            : 'text-slate-600'
+                            : 'text-slate-500'
                       }`}
                     />
-                    <div className="text-xs font-semibold text-slate-900">{alert.title}</div>
+                    <div className="text-xs font-semibold text-[#0F1E36] leading-snug">
+                      {alert.title}
+                    </div>
                   </div>
                   <p className="text-xs text-slate-600 leading-relaxed pl-6">{alert.detail}</p>
-                  <div className="pl-6">
+                  <div className="pl-6 pt-0.5">
                     <button
                       type="button"
                       onClick={() => onNavigate(alert.targetSection)}
-                      className="text-xs font-medium text-emerald-700 hover:underline"
+                      className="text-xs font-semibold text-emerald-700 hover:underline"
                     >
                       {alert.actionLabel}
                     </button>
@@ -574,18 +660,18 @@ export function OverviewPage({
       </div>
 
       {/* Recent Transactions */}
-      <div className="bg-white border border-slate-200 rounded-xl overflow-hidden">
-        <div className="px-5 py-4 border-b border-slate-200 flex items-center justify-between">
+      <div className="bg-white border border-slate-200/90 shadow-[0_1px_2px_rgba(15,23,42,0.03)] rounded-xl overflow-hidden">
+        <div className="px-5 py-4 border-b border-slate-200/80 flex items-center justify-between gap-3">
           <div>
-            <h2 className="text-sm font-semibold text-slate-900">Recent Transactions</h2>
+            <h2 className="text-sm font-semibold text-[#0F1E36]">Recent Transactions</h2>
             <p className="text-xs text-slate-500 mt-0.5">
-              Latest recorded ledger inflows, outflows, and account transfers
+              Latest recorded ledger inflows, outflows, and internal account transfers
             </p>
           </div>
           <button
             type="button"
             onClick={() => onNavigate('transactions')}
-            className="text-xs font-semibold text-emerald-700 hover:underline whitespace-nowrap"
+            className="text-xs font-semibold text-emerald-700 hover:underline whitespace-nowrap shrink-0"
           >
             View All ({transactions.length})
           </button>
@@ -594,19 +680,19 @@ export function OverviewPage({
         <div className="overflow-x-auto">
           <table className="w-full text-left border-collapse">
             <thead>
-              <tr className="border-b border-slate-200 bg-slate-50 text-xs font-medium text-slate-500">
-                <th className="py-2.5 px-4">Date</th>
-                <th className="py-2.5 px-4">Counterparty</th>
+              <tr className="border-b border-slate-200/80 bg-[#F7F8F6] text-[11px] font-semibold uppercase tracking-wide text-slate-500">
+                <th className="py-2.5 px-5">Date</th>
+                <th className="py-2.5 px-4">Counterparty & Note</th>
                 <th className="py-2.5 px-4">Category</th>
                 <th className="py-2.5 px-4">Account</th>
-                <th className="py-2.5 px-4 text-right">Amount</th>
+                <th className="py-2.5 px-5 text-right">Amount</th>
               </tr>
             </thead>
-            <tbody className="divide-y divide-slate-100 text-sm">
+            <tbody className="divide-y divide-slate-100 text-xs">
               {recentTransactions.length === 0 ? (
                 <tr>
-                  <td colSpan={5} className="py-8 text-center text-xs text-slate-500">
-                    No transactions recorded yet. Add an entry or import a CSV/Excel ledger.
+                  <td colSpan={5} className="py-10 text-center text-xs text-slate-500">
+                    No transactions recorded yet. Add an entry or import a CSV/Excel statement.
                   </td>
                 </tr>
               ) : (
@@ -617,24 +703,31 @@ export function OverviewPage({
                       onSelectTransaction(tx);
                       onNavigate('transactions');
                     }}
-                    className="hover:bg-slate-50 cursor-pointer transition-colors"
+                    className="hover:bg-slate-50/90 cursor-pointer transition-colors"
                   >
-                    <td className="py-2.5 px-4 text-xs text-slate-600 whitespace-nowrap tabular-nums">
+                    <td className="py-3 px-5 text-slate-600 whitespace-nowrap tabular-nums">
                       {formatDisplayDate(tx.date)}
                     </td>
-                    <td className="py-2.5 px-4">
-                      <div className="text-xs font-medium text-slate-900">{tx.counterparty}</div>
-                      <div className="text-xs text-slate-500 truncate max-w-xs">{tx.description}</div>
+                    <td className="py-3 px-4">
+                      <div className="font-medium text-[#0F1E36]">
+                        {tx.counterparty}
+                        {tx.isInternalTransfer && (
+                          <span className="text-slate-500 font-normal ml-1.5">
+                            (Internal Transfer)
+                          </span>
+                        )}
+                      </div>
+                      <div className="text-slate-500 truncate max-w-xs">{tx.description}</div>
                     </td>
-                    <td className="py-2.5 px-4 text-xs text-slate-600">{tx.category}</td>
-                    <td className="py-2.5 px-4 text-xs text-slate-600">{tx.account}</td>
+                    <td className="py-3 px-4 text-slate-600 whitespace-nowrap">{tx.category}</td>
+                    <td className="py-3 px-4 text-slate-600 whitespace-nowrap">{tx.account}</td>
                     <td
-                      className={`py-2.5 px-4 text-xs font-semibold text-right whitespace-nowrap tabular-nums font-mono ${
+                      className={`py-3 px-5 font-semibold text-right whitespace-nowrap tabular-nums font-mono ${
                         tx.isInternalTransfer
                           ? 'text-slate-500'
                           : tx.type === 'income'
                             ? 'text-emerald-700'
-                            : 'text-slate-900'
+                            : 'text-[#0F1E36]'
                       }`}
                     >
                       {tx.isInternalTransfer ? '' : tx.type === 'income' ? '+' : '-'}

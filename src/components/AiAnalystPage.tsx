@@ -1,15 +1,18 @@
 import { useState, useRef, useEffect } from 'react';
 import {
   AlertCircle,
+  AlertTriangle,
+  ArrowRight,
   Bot,
   FileText,
   MessageSquarePlus,
   RefreshCw,
   Send,
+  ShieldCheck,
   Trash2,
 } from 'lucide-react';
 import { isLocalPreviewBusinessId, isRegisteredBusinessId } from '../data/demoBusiness';
-import { parseApiJsonResponse } from '../lib/apiClient';
+import { parseApiJsonResponse, resolveApiUrl } from '../lib/apiClient';
 import { calculateFinancialMetrics, formatCurrency } from '../lib/finance';
 import { getCurrentUserIdToken } from '../lib/firebase';
 import type {
@@ -45,6 +48,7 @@ const SUGGESTED_QUESTIONS = [
   'Which expenses increased this month?',
   'Who owes my business money?',
   'What are my largest expenses?',
+  'Can I afford a ₦2 million stock purchase?',
   'What should I pay attention to this week?',
 ];
 
@@ -70,7 +74,7 @@ function renderFormattedLine(line: string, idx: number) {
     return segments.map((seg, i) => {
       if (seg.startsWith('**') && seg.endsWith('**')) {
         return (
-          <strong key={i} className="font-semibold text-slate-900">
+          <strong key={i} className="font-semibold text-[#0F1E36]">
             {seg.slice(2, -2)}
           </strong>
         );
@@ -82,7 +86,7 @@ function renderFormattedLine(line: string, idx: number) {
   if (trimmed.startsWith('### ') || trimmed.startsWith('## ')) {
     const title = trimmed.replace(/^#{2,3}\s+/, '');
     return (
-      <h4 key={idx} className="text-xs font-bold text-slate-900 mt-3 mb-1">
+      <h4 key={idx} className="text-xs font-bold text-[#0F1E36] mt-3 mb-1">
         {formatInline(title)}
       </h4>
     );
@@ -109,34 +113,31 @@ function StructuredAnswerView({
   meta,
 }: {
   structured: AnalystStructuredAnswer;
-  meta?: AnalystMessage['meta'];
+  meta?: AnalystResponseMetadata;
 }) {
   return (
-    <div className="space-y-3.5 text-xs text-slate-800">
+    <div className="space-y-4 text-xs text-slate-800">
       {/* 1. Direct Answer */}
-      <div className="bg-white border border-slate-200 rounded-lg p-3">
-        <div className="text-[11px] font-semibold uppercase tracking-wide text-emerald-700 mb-1">
-          Direct Answer
+      <div>
+        <div className="text-[10px] font-semibold uppercase tracking-wider text-emerald-700 mb-1">
+          Observed Finding · Direct Answer
         </div>
-        <p className="text-xs font-medium text-slate-900 leading-relaxed">
+        <p className="text-[13px] font-semibold text-[#0F1E36] leading-relaxed">
           {structured.directAnswer}
         </p>
       </div>
 
-      {/* 2. Relevant Figures */}
+      {/* 2. Supporting Ledger Figures */}
       {structured.relevantFigures.length > 0 && (
-        <div>
-          <div className="text-[11px] font-semibold uppercase tracking-wide text-slate-500 mb-1.5">
-            Relevant Figures
+        <div className="pt-3.5 border-t border-slate-100">
+          <div className="text-[10px] font-semibold uppercase tracking-wider text-slate-500 mb-2">
+            Verified Supporting Metrics
           </div>
-          <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-x-6 gap-y-3">
             {structured.relevantFigures.map((fig, idx) => (
-              <div
-                key={`${fig.label}-${idx}`}
-                className="bg-white border border-slate-200 rounded-lg px-3 py-2"
-              >
+              <div key={`${fig.label}-${idx}`} className="pb-2 border-b border-slate-100 last:border-b-0">
                 <div className="text-[11px] text-slate-500">{fig.label}</div>
-                <div className="text-sm font-bold text-slate-900 font-mono tabular-nums mt-0.5">
+                <div className="text-sm font-bold text-[#0F1E36] font-mono tabular-nums mt-0.5">
                   {fig.value}
                 </div>
                 <div className="text-[11px] text-slate-500 mt-0.5 leading-snug">{fig.basis}</div>
@@ -148,9 +149,9 @@ function StructuredAnswerView({
 
       {/* 3. Explanation */}
       {structured.explanation && (
-        <div>
-          <div className="text-[11px] font-semibold uppercase tracking-wide text-slate-500 mb-1">
-            Explanation
+        <div className="pt-3.5 border-t border-slate-100">
+          <div className="text-[10px] font-semibold uppercase tracking-wider text-slate-500 mb-1">
+            Analytical Explanation
           </div>
           <p className="text-xs text-slate-700 leading-relaxed whitespace-pre-line">
             {structured.explanation}
@@ -160,63 +161,72 @@ function StructuredAnswerView({
 
       {/* 4. Evidence / Source Transactions */}
       {structured.evidenceTransactions.length > 0 && (
-        <div>
-          <div className="text-[11px] font-semibold uppercase tracking-wide text-slate-500 mb-1.5">
-            Evidence &amp; Source Records
+        <div className="pt-3.5 border-t border-slate-100">
+          <div className="text-[10px] font-semibold uppercase tracking-wider text-slate-500 mb-2">
+            Supporting Ledger Evidence
           </div>
-          <div className="bg-white border border-slate-200 rounded-lg divide-y divide-slate-100 overflow-hidden">
-            {structured.evidenceTransactions.map((ev, idx) => (
-              <div
-                key={`${ev.date}-${ev.counterparty}-${idx}`}
-                className="px-3 py-2 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-1"
-              >
-                <div className="min-w-0">
-                  <div className="font-medium text-slate-900 truncate">
-                    {ev.counterparty}
-                    {ev.date ? (
-                      <span className="text-slate-400 font-normal ml-2 tabular-nums">
-                        {ev.date}
-                      </span>
-                    ) : null}
-                  </div>
-                  <div className="text-[11px] text-slate-500 truncate">{ev.referenceOrNote}</div>
-                </div>
-                <div className="font-semibold text-slate-900 font-mono tabular-nums shrink-0">
-                  {ev.amount}
-                </div>
-              </div>
-            ))}
+          <div className="overflow-x-auto">
+            <table className="w-full text-left border-collapse text-xs">
+              <thead>
+                <tr className="border-b border-slate-200/80 text-[10px] font-semibold uppercase tracking-wide text-slate-500">
+                  <th className="py-1.5 pr-3">Counterparty & Note</th>
+                  <th className="py-1.5 px-3">Date</th>
+                  <th className="py-1.5 pl-3 text-right">Amount</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-slate-100">
+                {structured.evidenceTransactions.map((ev, idx) => (
+                  <tr key={`${ev.date}-${ev.counterparty}-${idx}`}>
+                    <td className="py-2 pr-3">
+                      <div className="font-medium text-[#0F1E36]">{ev.counterparty}</div>
+                      <div className="text-[11px] text-slate-500 truncate max-w-sm">
+                        {ev.referenceOrNote}
+                      </div>
+                    </td>
+                    <td className="py-2 px-3 text-slate-500 whitespace-nowrap tabular-nums">
+                      {ev.date || '—'}
+                    </td>
+                    <td className="py-2 pl-3 text-right font-semibold text-[#0F1E36] font-mono tabular-nums whitespace-nowrap">
+                      {ev.amount}
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
           </div>
         </div>
       )}
 
-      {/* 5. Missing Info or Assumptions */}
+      {/* 5. Missing Info or Assumptions (Estimates vs Facts boundary) */}
       {structured.missingInfoOrAssumptions &&
         structured.missingInfoOrAssumptions.trim().toLowerCase() !== 'none' && (
-          <div className="bg-amber-50/70 border border-amber-200 rounded-lg px-3 py-2">
-            <div className="text-[11px] font-semibold uppercase tracking-wide text-amber-800 mb-0.5">
-              Notes, Gaps &amp; Assumptions
+          <div className="pt-3.5 border-t border-slate-100 flex items-start gap-2 text-amber-900">
+            <AlertTriangle className="w-3.5 h-3.5 text-amber-600 shrink-0 mt-0.5" />
+            <div>
+              <div className="text-[10px] font-semibold uppercase tracking-wider text-amber-800 mb-0.5">
+                Data Gaps & Assumptions
+              </div>
+              <p className="text-[11px] text-amber-900/90 leading-relaxed">
+                {structured.missingInfoOrAssumptions}
+              </p>
             </div>
-            <p className="text-[11px] text-amber-900 leading-relaxed">
-              {structured.missingInfoOrAssumptions}
-            </p>
           </div>
         )}
 
       {/* 6. Practical Next Consideration */}
       {structured.practicalNextConsideration && (
-        <div className="bg-slate-100/80 border border-slate-200 rounded-lg px-3 py-2">
-          <div className="text-[11px] font-semibold uppercase tracking-wide text-[#0F294A] mb-0.5">
+        <div className="pt-3.5 border-t border-slate-100">
+          <div className="text-[10px] font-semibold uppercase tracking-wider text-[#0F294A] mb-0.5">
             Practical Next Consideration
           </div>
-          <p className="text-xs text-slate-800 leading-relaxed">
+          <p className="text-xs text-[#0F1E36] leading-relaxed">
             {structured.practicalNextConsideration}
           </p>
         </div>
       )}
 
       {meta && (
-        <div className="pt-1 border-t border-slate-200/80 flex flex-wrap items-center justify-between gap-2 text-[11px] text-slate-500">
+        <div className="pt-2.5 border-t border-slate-100 flex flex-wrap items-center justify-between gap-2 text-[11px] text-slate-500">
           <span>Period analysed: {meta.resolvedPeriodLabel}</span>
           <span>
             {formatDataSourceLabel(meta.dataSource)} · {meta.recordsEvaluated} records
@@ -305,8 +315,9 @@ export function AiAnalystPage({
         };
       }
 
-      const res = await fetch('/api/ai/analyst', {
+      const res = await fetch(resolveApiUrl('/api/ai/analyst'), {
         method: 'POST',
+        credentials: 'same-origin',
         headers,
         body: JSON.stringify(bodyPayload),
       });
@@ -336,22 +347,23 @@ export function AiAnalystPage({
 
   return (
     <div className="space-y-6">
-      <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
+      <div className="flex flex-col sm:flex-row sm:items-end justify-between gap-4">
         <div>
-          <h1 className="text-xl sm:text-2xl font-bold text-slate-900 tracking-tight">
+          <h1 className="text-xl sm:text-2xl font-bold text-[#0F1E36] tracking-tight">
             AI Financial Analyst
           </h1>
-          <p className="text-sm text-slate-500 mt-0.5">
-            Ask plain-language questions about your cash flow, expenses, receivables, and supplier bills.
+          <p className="text-xs sm:text-sm text-slate-500 mt-1">
+            Ask plain-language questions grounded in your deterministic ledger, receivables, and
+            payables.
           </p>
         </div>
 
-        <div className="flex items-center gap-2 self-start">
+        <div className="flex items-center gap-2 shrink-0">
           {onOpenConversationalEntry && (
             <button
               type="button"
               onClick={() => onOpenConversationalEntry()}
-              className="flex items-center gap-1.5 px-3 py-2 text-xs font-medium text-emerald-800 bg-emerald-50 border border-emerald-200 rounded-lg hover:bg-emerald-100 whitespace-nowrap"
+              className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-medium text-emerald-800 bg-emerald-50/90 border border-emerald-200 rounded-lg hover:bg-emerald-100/80 whitespace-nowrap"
             >
               <MessageSquarePlus className="w-3.5 h-3.5" />
               <span>Record Entry (AI)</span>
@@ -365,70 +377,80 @@ export function AiAnalystPage({
                 setError(null);
                 setLastFailedQuestion(null);
               }}
-              className="flex items-center gap-1.5 px-3 py-2 text-xs font-medium text-slate-700 bg-white border border-slate-200 rounded-lg hover:bg-slate-50 whitespace-nowrap"
+              className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium text-slate-700 bg-white border border-slate-200 rounded-lg hover:bg-slate-50 whitespace-nowrap"
             >
               <Trash2 className="w-3.5 h-3.5" />
-              <span>Clear Conversation</span>
+              <span>Clear Session</span>
             </button>
           )}
         </div>
       </div>
 
       <div className="grid grid-cols-1 lg:grid-cols-3 gap-6 items-start">
-        {/* Conversation Area */}
-        <div className="lg:col-span-2 bg-white border border-slate-200 rounded-xl flex flex-col min-h-[560px] max-h-[75vh]">
-          <div className="px-5 py-3.5 border-b border-slate-200 flex items-center justify-between gap-2">
+        {/* Financial Intelligence Workspace */}
+        <div className="lg:col-span-2 bg-white border border-slate-200/90 shadow-[0_1px_2px_rgba(15,23,42,0.03)] rounded-xl flex flex-col min-h-[580px] max-h-[78vh] overflow-hidden">
+          <div className="px-5 py-3.5 border-b border-slate-200/80 flex items-center justify-between gap-3 bg-[#F7F8F6]/60">
             <div className="flex items-center gap-2 min-w-0">
               <Bot className="w-4 h-4 text-emerald-700 shrink-0" />
-              <span className="text-xs font-semibold text-slate-900 truncate">
-                Ledger-Grounded Analysis · {settings.name}
+              <span className="text-xs font-semibold text-[#0F1E36] truncate">
+                Ledger-Grounded Intelligence · {settings.name}
               </span>
             </div>
-            <span className="text-xs text-slate-500 shrink-0">{metrics.periodLabel}</span>
+            <span className="text-xs text-slate-500 whitespace-nowrap shrink-0">
+              {metrics.periodLabel}
+            </span>
           </div>
 
-          {/* Messages / Empty States */}
-          <div className="flex-1 p-5 overflow-y-auto space-y-4">
+          {/* Analysis Feed / Empty States */}
+          <div className="flex-1 p-5 overflow-y-auto space-y-5">
             {messages.length === 0 && (
-              <div className="space-y-5 py-3">
+              <div className="space-y-6 py-2">
                 {isEmptyLedger ? (
-                  <div className="p-4 rounded-xl border border-amber-200 bg-amber-50/70 space-y-2">
-                    <div className="flex items-center gap-2 text-xs font-semibold text-amber-900">
+                  <div className="p-4 rounded-xl border border-amber-200 bg-amber-50/75 space-y-2">
+                    <div className="flex items-center gap-2 text-xs font-semibold text-amber-950">
                       <FileText className="w-4 h-4 text-amber-700" />
                       <span>No Financial Records Loaded Yet</span>
                     </div>
                     <p className="text-xs text-amber-900/90 leading-relaxed">
                       This workspace currently has zero recorded transactions, customer receivables,
                       or supplier payables. Add manual entries or import a CSV/Excel statement on the
-                      Transactions page so the AI Analyst can compute figures and cite real evidence.
+                      Transactions page so the AI Analyst can compute figures and cite real
+                      evidence.
                     </p>
                   </div>
                 ) : (
-                  <div>
-                    <h2 className="text-sm font-semibold text-slate-900">
-                      Ask a question about your recorded finances
+                  <div className="space-y-2">
+                    <div className="inline-flex items-center gap-1.5 text-[11px] font-medium text-emerald-800">
+                      <ShieldCheck className="w-3.5 h-3.5" />
+                      <span>Server-Verified Deterministic Calculations</span>
+                    </div>
+                    <h2 className="text-base font-semibold text-[#0F1E36]">
+                      Investigate cash flow, receivables, or spending drivers
                     </h2>
-                    <p className="text-xs text-slate-600 mt-1 leading-relaxed">
-                      Answers are computed server-side from your {transactions.length} recorded
-                      transactions, {metrics.pendingReceivableCount} open receivables, and{' '}
-                      {metrics.pendingPayableCount} open payables. Only the records relevant to your
-                      question and period are evaluated.
+                    <p className="text-xs text-slate-600 leading-relaxed max-w-2xl">
+                      Every response separates verified facts from assumptions and cites real records
+                      from your {transactions.length} transactions,{' '}
+                      {metrics.pendingReceivableCount} open receivables, and{' '}
+                      {metrics.pendingPayableCount} supplier bills.
                     </p>
                   </div>
                 )}
 
-                <div className="space-y-2">
-                  <div className="text-xs font-medium text-slate-500">Suggested Questions</div>
-                  <div className="flex flex-wrap gap-2">
+                <div className="space-y-2.5 pt-2 border-t border-slate-100">
+                  <div className="text-[11px] font-semibold uppercase tracking-wide text-slate-500">
+                    Common SME Financial Questions
+                  </div>
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
                     {SUGGESTED_QUESTIONS.map((q) => (
                       <button
                         key={q}
                         type="button"
                         disabled={loading}
                         onClick={() => submitQuestion(q)}
-                        className="px-3 py-2 text-xs font-medium text-slate-800 bg-slate-50 hover:bg-slate-100 border border-slate-200 rounded-lg text-left transition-colors disabled:opacity-50"
+                        className="group flex items-center justify-between gap-3 px-3.5 py-2.5 text-xs font-medium text-[#0F1E36] bg-[#F7F8F6] hover:bg-emerald-50/60 border border-slate-200/90 hover:border-emerald-300 rounded-lg text-left transition-colors disabled:opacity-50"
                       >
-                        {q}
+                        <span className="leading-snug">{q}</span>
+                        <ArrowRight className="w-3.5 h-3.5 text-slate-400 group-hover:text-emerald-700 shrink-0" />
                       </button>
                     ))}
                   </div>
@@ -441,61 +463,61 @@ export function AiAnalystPage({
                 key={msg.id}
                 className={`flex ${msg.role === 'user' ? 'justify-end' : 'justify-start'}`}
               >
-                <div
-                  className={`max-w-[92%] rounded-xl px-4 py-3 ${
-                    msg.role === 'user'
-                      ? 'bg-[#0F294A] text-white'
-                      : 'bg-slate-50 border border-slate-200 text-slate-800 w-full'
-                  }`}
-                >
-                  {msg.role === 'user' ? (
+                {msg.role === 'user' ? (
+                  <div className="max-w-[85%] rounded-xl px-4 py-2.5 bg-[#0F294A] text-white">
                     <p className="text-xs leading-relaxed">{msg.text}</p>
-                  ) : msg.structured ? (
-                    <StructuredAnswerView structured={msg.structured} meta={msg.meta} />
-                  ) : (
-                    <div className="space-y-1">
-                      {msg.text.split('\n').map((line, i) => renderFormattedLine(line, i))}
+                    <div className="text-[10px] mt-1.5 text-slate-300 tabular-nums text-right">
+                      {msg.timestamp}
                     </div>
-                  )}
-                  <div
-                    className={`text-[10px] mt-2 tabular-nums ${
-                      msg.role === 'user' ? 'text-slate-300' : 'text-slate-400'
-                    }`}
-                  >
-                    {msg.timestamp}
                   </div>
-                </div>
+                ) : (
+                  <div className="w-full rounded-xl p-4 sm:p-5 bg-[#F7F8F6]/70 border border-slate-200/90 text-slate-800">
+                    {msg.structured ? (
+                      <StructuredAnswerView structured={msg.structured} meta={msg.meta} />
+                    ) : (
+                      <div className="space-y-1">
+                        {msg.text.split('\n').map((line, i) => renderFormattedLine(line, i))}
+                      </div>
+                    )}
+                    <div className="text-[10px] mt-3 text-slate-400 tabular-nums">
+                      Generated at {msg.timestamp}
+                    </div>
+                  </div>
+                )}
               </div>
             ))}
 
             {loading && (
-              <div className="flex justify-start">
-                <div className="bg-slate-50 border border-slate-200 rounded-xl px-4 py-3.5 w-full space-y-2">
-                  <div className="flex items-center gap-2 text-xs font-medium text-slate-700">
-                    <RefreshCw className="w-3.5 h-3.5 animate-spin text-emerald-700" />
-                    <span>Retrieving relevant records and verifying deterministic calculations...</span>
-                  </div>
-                  <div className="h-3 bg-slate-200/70 rounded w-3/4 animate-pulse" />
-                  <div className="h-3 bg-slate-200/70 rounded w-1/2 animate-pulse" />
+              <div className="bg-[#F7F8F6] border border-slate-200/90 rounded-xl p-4 space-y-2.5">
+                <div className="flex items-center gap-2 text-xs font-medium text-[#0F1E36]">
+                  <RefreshCw className="w-3.5 h-3.5 animate-spin text-emerald-700 shrink-0" />
+                  <span>
+                    Retrieving relevant ledger slices and verifying deterministic calculations...
+                  </span>
                 </div>
+                <div className="h-3 bg-slate-200/70 rounded w-3/4 animate-pulse" />
+                <div className="h-3 bg-slate-200/70 rounded w-1/2 animate-pulse" />
               </div>
             )}
 
             {error && (
-              <div className="p-3.5 text-xs text-red-800 bg-red-50 border border-red-200 rounded-lg flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+              <div className="p-3.5 text-xs text-red-800 bg-red-50 border border-red-200 rounded-xl flex flex-col sm:flex-row sm:items-center justify-between gap-3">
                 <div className="flex items-start gap-2">
                   <AlertCircle className="w-4 h-4 text-red-600 shrink-0 mt-0.5" />
-                  <span>{error}</span>
+                  <div>
+                    <div className="font-semibold">AI Analysis Unavailable</div>
+                    <p className="mt-0.5 text-red-700">{error}</p>
+                  </div>
                 </div>
                 {lastFailedQuestion && (
                   <button
                     type="button"
                     disabled={loading}
                     onClick={() => submitQuestion(lastFailedQuestion, true)}
-                    className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold text-red-800 bg-white border border-red-200 rounded-md hover:bg-red-100 shrink-0 self-start sm:self-center"
+                    className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold text-red-800 bg-white border border-red-200 rounded-lg hover:bg-red-100 shrink-0 self-start sm:self-center whitespace-nowrap"
                   >
                     <RefreshCw className="w-3 h-3" />
-                    <span>Retry</span>
+                    <span>Retry Query</span>
                   </button>
                 )}
               </div>
@@ -504,26 +526,27 @@ export function AiAnalystPage({
             <div ref={bottomRef} />
           </div>
 
-          {/* Input Bar */}
+          {/* Query Input Bar */}
           <form
             onSubmit={(e) => {
               e.preventDefault();
               submitQuestion(input);
             }}
-            className="p-3.5 border-t border-slate-200 bg-white flex items-center gap-2"
+            className="p-3.5 border-t border-slate-200/80 bg-white flex items-center gap-2.5"
           >
             <input
               type="text"
+              aria-label="Ask a financial intelligence question"
               placeholder="Ask e.g. Why is my cash position reducing even though sales increased?"
               value={input}
               onChange={(e) => setInput(e.target.value)}
               disabled={loading}
-              className="flex-1 px-3.5 py-2.5 text-xs border border-slate-200 rounded-lg focus:outline-none focus:ring-2 focus:ring-emerald-600"
+              className="flex-1 px-3.5 py-2.5 text-xs border border-slate-200 rounded-lg bg-[#F7F8F6]/60 focus:bg-white focus:outline-none focus:ring-2 focus:ring-emerald-600"
             />
             <button
               type="submit"
               disabled={loading || !input.trim()}
-              className="flex items-center gap-1.5 px-4 py-2.5 text-xs font-medium text-white bg-emerald-600 hover:bg-emerald-700 rounded-lg transition-colors disabled:opacity-50 whitespace-nowrap shrink-0"
+              className="inline-flex items-center gap-1.5 px-4 py-2.5 text-xs font-semibold text-white bg-emerald-700 hover:bg-emerald-800 rounded-lg transition-colors disabled:opacity-50 whitespace-nowrap shrink-0"
             >
               <Send className="w-3.5 h-3.5" />
               <span>Ask Analyst</span>
@@ -531,31 +554,31 @@ export function AiAnalystPage({
           </form>
         </div>
 
-        {/* Verified Ledger Context Snapshot */}
-        <div className="bg-white border border-slate-200 rounded-xl p-5 space-y-4">
+        {/* Verified Ledger Context Snapshot Rail */}
+        <div className="bg-white border border-slate-200/90 shadow-[0_1px_2px_rgba(15,23,42,0.03)] rounded-xl p-5 space-y-4">
           <div className="pb-3 border-b border-slate-100">
-            <h2 className="text-sm font-semibold text-slate-900">Verified Ledger Snapshot</h2>
+            <h2 className="text-sm font-semibold text-[#0F1E36]">Verified Ledger Snapshot</h2>
             <p className="text-xs text-slate-500 mt-0.5">
-              Deterministic figures for {metrics.periodLabel} (server selects only question-relevant slices)
+              Deterministic figures for {metrics.periodLabel}
             </p>
           </div>
 
           <dl className="space-y-3 text-xs">
             <div className="flex justify-between gap-2">
-              <dt className="text-slate-500">Recorded Cash Position</dt>
-              <dd className="font-semibold text-slate-900 font-mono tabular-nums">
+              <dt className="text-slate-500">Cash Position</dt>
+              <dd className="font-bold text-[#0F1E36] font-mono tabular-nums">
                 {formatCurrency(metrics.recordedCashPosition, cur)}
               </dd>
             </div>
             <div className="flex justify-between gap-2">
-              <dt className="text-slate-500">Money Received ({metrics.periodLabel})</dt>
+              <dt className="text-slate-500">Money Received</dt>
               <dd className="font-semibold text-emerald-700 font-mono tabular-nums">
                 {formatCurrency(metrics.totalMoneyReceived, cur)}
               </dd>
             </div>
             <div className="flex justify-between gap-2">
-              <dt className="text-slate-500">Money Spent ({metrics.periodLabel})</dt>
-              <dd className="font-semibold text-slate-900 font-mono tabular-nums">
+              <dt className="text-slate-500">Expenses Paid</dt>
+              <dd className="font-semibold text-[#0F1E36] font-mono tabular-nums">
                 {formatCurrency(metrics.totalMoneySpent, cur)}
               </dd>
             </div>
@@ -570,7 +593,7 @@ export function AiAnalystPage({
                 {formatCurrency(metrics.netCashMovement, cur)}
               </dd>
             </div>
-            <div className="pt-2 border-t border-slate-100 flex justify-between gap-2">
+            <div className="pt-3 border-t border-slate-100 flex justify-between gap-2">
               <dt className="text-slate-500">Customer Receivables</dt>
               <dd className="font-semibold text-amber-700 font-mono tabular-nums">
                 {formatCurrency(metrics.outstandingReceivables, cur)}
@@ -578,7 +601,7 @@ export function AiAnalystPage({
             </div>
             <div className="flex justify-between gap-2">
               <dt className="text-slate-500">Supplier Payables</dt>
-              <dd className="font-semibold text-slate-900 font-mono tabular-nums">
+              <dd className="font-semibold text-[#0F1E36] font-mono tabular-nums">
                 {formatCurrency(metrics.outstandingPayables, cur)}
               </dd>
             </div>
@@ -586,7 +609,9 @@ export function AiAnalystPage({
 
           {messages.length > 0 && (
             <div className="pt-3 border-t border-slate-100 space-y-2">
-              <div className="text-xs font-medium text-slate-500">Quick Prompts</div>
+              <div className="text-[11px] font-semibold uppercase tracking-wide text-slate-500">
+                Follow-Up Prompts
+              </div>
               <div className="space-y-1.5">
                 {SUGGESTED_QUESTIONS.map((q) => (
                   <button
@@ -594,7 +619,7 @@ export function AiAnalystPage({
                     type="button"
                     disabled={loading}
                     onClick={() => submitQuestion(q)}
-                    className="w-full text-left px-2.5 py-1.5 text-xs text-slate-700 hover:bg-slate-50 border border-slate-200 rounded-md transition-colors disabled:opacity-50"
+                    className="w-full text-left px-3 py-2 text-xs text-slate-700 hover:text-[#0F1E36] hover:bg-[#F7F8F6] border border-slate-200/80 rounded-lg transition-colors disabled:opacity-50"
                   >
                     {q}
                   </button>
