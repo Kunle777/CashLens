@@ -61,6 +61,8 @@ interface OverviewPageProps {
   onOpenImportModal: () => void;
   onOpenConversationalEntry: () => void;
   onOpenAddModal: () => void;
+  onOpenAddReceivable?: () => void;
+  onOpenAddPayable?: () => void;
 }
 
 export function OverviewPage({
@@ -74,6 +76,8 @@ export function OverviewPage({
   onOpenImportModal,
   onOpenConversationalEntry,
   onOpenAddModal,
+  onOpenAddReceivable,
+  onOpenAddPayable,
 }: OverviewPageProps) {
   const cur = settings.currency;
   const metrics = calculateFinancialMetrics(transactions, receivables, payables, settings, period);
@@ -271,6 +275,26 @@ export function OverviewPage({
             <Upload className="w-3.5 h-3.5 text-slate-500" />
             <span>Import CSV / Excel</span>
           </button>
+          {onOpenAddReceivable && (
+            <button
+              type="button"
+              onClick={onOpenAddReceivable}
+              className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium text-[#0F294A] bg-white border border-slate-200 rounded-lg hover:bg-slate-50 transition-colors whitespace-nowrap shrink-0"
+            >
+              <Plus className="w-3.5 h-3.5 text-emerald-700" />
+              <span>Receivable</span>
+            </button>
+          )}
+          {onOpenAddPayable && (
+            <button
+              type="button"
+              onClick={onOpenAddPayable}
+              className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium text-[#0F294A] bg-white border border-slate-200 rounded-lg hover:bg-slate-50 transition-colors whitespace-nowrap shrink-0"
+            >
+              <Plus className="w-3.5 h-3.5 text-amber-700" />
+              <span>Payable</span>
+            </button>
+          )}
           <button
             type="button"
             onClick={onOpenAddModal}
@@ -677,7 +701,59 @@ export function OverviewPage({
           </button>
         </div>
 
-        <div className="overflow-x-auto">
+        {/* Mobile Cards for Recent Transactions */}
+        <div className="sm:hidden divide-y divide-slate-100">
+          {recentTransactions.length === 0 ? (
+            <div className="py-8 px-4 text-center text-xs text-slate-500">
+              No transactions recorded yet. Add an entry or import a CSV/Excel statement.
+            </div>
+          ) : (
+            recentTransactions.map((tx) => (
+              <button
+                key={tx.id}
+                type="button"
+                onClick={() => {
+                  onSelectTransaction(tx);
+                  onNavigate('transactions');
+                }}
+                className="w-full text-left px-4 py-3.5 hover:bg-slate-50/90 transition-colors space-y-1.5"
+              >
+                <div className="flex items-start justify-between gap-2">
+                  <div className="min-w-0">
+                    <div className="text-xs font-semibold text-[#0F1E36] truncate">
+                      {tx.counterparty}
+                      {tx.isInternalTransfer && (
+                        <span className="text-slate-500 font-normal ml-1">(Transfer)</span>
+                      )}
+                    </div>
+                    <div className="text-[11px] text-slate-500 truncate">{tx.description}</div>
+                  </div>
+                  <div
+                    className={`text-xs font-semibold font-mono tabular-nums whitespace-nowrap shrink-0 ${
+                      tx.isInternalTransfer
+                        ? 'text-slate-500'
+                        : tx.type === 'income'
+                          ? 'text-emerald-700'
+                          : 'text-[#0F1E36]'
+                    }`}
+                  >
+                    {tx.isInternalTransfer ? '' : tx.type === 'income' ? '+' : '-'}
+                    {formatCurrency(tx.amount, cur)}
+                  </div>
+                </div>
+                <div className="flex items-center justify-between text-[11px] text-slate-500">
+                  <span className="tabular-nums">{formatDisplayDate(tx.date)}</span>
+                  <span className="truncate max-w-[60%]">
+                    {tx.category} · {tx.account}
+                  </span>
+                </div>
+              </button>
+            ))
+          )}
+        </div>
+
+        {/* Desktop Table for Recent Transactions */}
+        <div className="hidden sm:block overflow-x-auto">
           <table className="w-full text-left border-collapse">
             <thead>
               <tr className="border-b border-slate-200/80 bg-[#F7F8F6] text-[11px] font-semibold uppercase tracking-wide text-slate-500">

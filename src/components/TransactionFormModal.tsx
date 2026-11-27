@@ -2,6 +2,7 @@ import { useState } from 'react';
 import { X } from 'lucide-react';
 import { getAllCategoriesForBusinessType } from '../data/businessTemplates';
 import { isValidIsoDate, parseToMinorUnits, minorToMajor } from '../engine';
+import { SETTLEMENT_PAYMENT_METHODS } from '../lib/settlement';
 import {
   BLUEPRINT_LIMITS,
   type Business,
@@ -16,21 +17,17 @@ interface TransactionFormModalProps {
   initialTransaction?: Transaction | null;
   onClose: () => void;
   onSave: (tx: Transaction, isNew: boolean) => Promise<void> | void;
+  onSwitchToReceivable?: () => void;
 }
 
-const PAYMENT_METHODS: PaymentMethod[] = [
-  'Bank Transfer',
-  'POS Terminal',
-  'Cash',
-  'Cheque',
-  'Credit Invoice',
-];
+const PAYMENT_METHODS: PaymentMethod[] = SETTLEMENT_PAYMENT_METHODS;
 
 export function TransactionFormModal({
   settings,
   initialTransaction,
   onClose,
   onSave,
+  onSwitchToReceivable,
 }: TransactionFormModalProps) {
   const isEdit = Boolean(initialTransaction);
   const categories = getAllCategoriesForBusinessType(settings.businessType);
@@ -52,10 +49,14 @@ export function TransactionFormModal({
       (initialTransaction?.type === 'expense' ? categories.expense[0] : categories.income[0])
   );
   const [account, setAccount] = useState(initialTransaction?.account || accounts[0]);
-  const [counterparty, setCounterparty] = useState(initialTransaction?.counterparty || '');
   const [paymentMethod, setPaymentMethod] = useState<PaymentMethod>(
-    initialTransaction?.paymentMethod || 'Bank Transfer'
+    initialTransaction?.paymentMethod &&
+      PAYMENT_METHODS.includes(initialTransaction.paymentMethod)
+      ? initialTransaction.paymentMethod
+      : 'Bank Transfer'
   );
+  const [counterparty, setCounterparty] = useState(initialTransaction?.counterparty || '');
+  const hadLegacyCreditInvoice = initialTransaction?.paymentMethod === 'Credit Invoice';
   const [reference, setReference] = useState(initialTransaction?.reference || '');
   const [description, setDescription] = useState(initialTransaction?.description || '');
   const [notes, setNotes] = useState(initialTransaction?.notes || '');
@@ -94,6 +95,10 @@ export function TransactionFormModal({
     }
     if (!category.trim()) {
       setError('Select or enter a category.');
+      return;
+    }
+    if (!PAYMENT_METHODS.includes(paymentMethod)) {
+      setError('Unpaid credit sales must be recorded under Customer Receivables, not cash transactions.');
       return;
     }
 
@@ -148,6 +153,30 @@ export function TransactionFormModal({
         </div>
 
         <form onSubmit={handleSubmit} className="p-5 space-y-4">
+          {hadLegacyCreditInvoice && (
+            <div className="p-3 text-xs text-amber-950 bg-amber-50 border border-amber-200 rounded-lg leading-relaxed">
+              This legacy entry previously used &ldquo;Credit Invoice&rdquo;. If the customer has
+              paid, select the settled payment channel below; if it is still unpaid, void this
+              entry and record it as a Customer Receivable instead.
+            </div>
+          )}
+
+          {type === 'income' && !isInternalTransfer && onSwitchToReceivable && (
+            <div className="p-3 text-xs text-slate-700 bg-[#F7F8F6] border border-slate-200 rounded-lg flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+              <span>
+                Customer buying on credit (paying later)? Keep cash totals accurate by tracking it
+                as an unpaid invoice.
+              </span>
+              <button
+                type="button"
+                onClick={onSwitchToReceivable}
+                className="font-semibold text-emerald-700 hover:underline whitespace-nowrap shrink-0 text-left"
+              >
+                Record Credit Sale (Receivable) →
+              </button>
+            </div>
+          )}
+
           {error && (
             <div className="p-3 text-xs text-red-700 bg-red-50 border border-red-200 rounded-lg">
               {error}
@@ -238,7 +267,13 @@ export function TransactionFormModal({
             <input
               type="checkbox"
               checked={isInternalTransfer}
-              onChange={(e) => setIsInternalTransfer(e.target.checked)}
+              onChange={(e) => {
+                const checked = e.target.checked;
+                setIsInternalTransfer(checked);
+                if (!checked && category.trim().toLowerCase() === 'internal transfer') {
+                  setCategory(availableCategories[0] || '');
+                }
+              }}
               className="rounded border-slate-300 text-emerald-600"
             />
             <span>

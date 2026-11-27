@@ -15,6 +15,10 @@ interface SidebarProps {
   activeSection: NavSection;
   onSelectSection: (section: NavSection) => void;
   isDemoMode: boolean;
+  workspaceMode?: 'demo' | 'cloud' | 'local_blank';
+  hasSavedLocalWorkspace?: boolean;
+  savedLocalBusinessName?: string;
+  onResumeLocalWorkspace?: () => void;
   onExploreDemo: () => void;
   savedBusinesses: BusinessSettings[];
   activeBusinessId: string;
@@ -39,6 +43,10 @@ export function Sidebar({
   activeSection,
   onSelectSection,
   isDemoMode,
+  workspaceMode,
+  hasSavedLocalWorkspace,
+  savedLocalBusinessName,
+  onResumeLocalWorkspace,
   onExploreDemo,
   savedBusinesses,
   activeBusinessId,
@@ -156,6 +164,26 @@ export function Sidebar({
         )}
 
         <div className="space-y-2">
+          {hasSavedLocalWorkspace && onResumeLocalWorkspace && (
+            <button
+              type="button"
+              onClick={() => {
+                onResumeLocalWorkspace();
+                onCloseMobile();
+              }}
+              className={`w-full px-3 py-2 text-xs font-medium rounded-lg border transition-colors text-left truncate ${
+                workspaceMode === 'local_blank'
+                  ? 'bg-amber-500/20 border-amber-400/50 text-amber-100'
+                  : 'border-amber-400/30 text-amber-100 hover:bg-amber-500/10'
+              }`}
+              title={savedLocalBusinessName || 'Local Browser Workspace'}
+            >
+              {workspaceMode === 'local_blank'
+                ? `Local: ${savedLocalBusinessName || 'Workspace'}`
+                : `Resume Local: ${savedLocalBusinessName || 'Workspace'}`}
+            </button>
+          )}
+
           <button
             type="button"
             onClick={() => {

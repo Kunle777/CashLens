@@ -15,7 +15,7 @@ export function parseToMinorUnits(value: unknown): number | null {
     return parseDecimalStringToMinorUnits(value.toString());
   }
   if (typeof value === 'string') {
-    const cleaned = value.replace(/[₦$£€,\s]/g, '').trim();
+    const cleaned = value.replace(/[₦$£€,\s]|(?:NGN|USD|GBP|EUR)/gi, '').trim();
     if (!cleaned) return null;
     return parseDecimalStringToMinorUnits(cleaned);
   }

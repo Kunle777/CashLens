@@ -1,7 +1,7 @@
 import { GoogleGenAI } from '@google/genai';
 
-export const DEFAULT_GEMINI_MODEL = 'gemini-2.5-flash-lite';
-export const DEFAULT_FALLBACK_MODEL = 'gemini-3.5-flash-lite';
+export const DEFAULT_GEMINI_MODEL = 'gemini-4-hydrogen';
+export const DEFAULT_FALLBACK_MODEL = 'gemini-3.1-flash-lite';
 
 export interface GeminiRuntimeConfig {
   defaultModel: string;
@@ -12,7 +12,11 @@ export interface GeminiRuntimeConfig {
 }
 
 const VALID_GEMINI_MODEL_PATTERN = /^gemini-[a-z0-9.-]{2,60}$/i;
-const LEGACY_OVERRIDDEN_MODELS = new Set(['gemini-4-argon', 'gemini-4-hydrogen']);
+const LEGACY_OVERRIDDEN_MODELS = new Set([
+  'gemini-4-argon',
+  'gemini-2.5-flash-lite',
+  'gemini-3.5-flash-lite',
+]);
 
 function sanitizeGeminiModelId(
   raw: string | undefined,
@@ -410,9 +414,9 @@ function sanitizeUpstreamDetail(err: unknown): string {
 }
 
 /**
- * Runs a Gemini API call using the configured primary model (`gemini-2.5-flash-lite` by default),
+ * Runs a Gemini API call using the configured primary model (`gemini-4-hydrogen` by default),
  * retrying transient 429/503 errors with bounded exponential backoff + jitter, and falling back
- * to `gemini-3.5-flash-lite` if the primary remains rate-limited/unavailable/not-found/zero-limit.
+ * to `gemini-3.1-flash-lite` if the primary remains rate-limited/unavailable/not-found/zero-limit.
  */
 export async function executeGeminiWithFallback<T>(
   runForModel: (modelName: string) => Promise<T>,

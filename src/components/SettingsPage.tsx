@@ -159,8 +159,8 @@ export function SettingsPage({
               {settings.isDemo
                 ? 'You are editing the isolated Demo Business session. Demo changes are never mixed with registered accounts.'
                 : isAuthenticated
-                  ? 'Changes sync directly to your protected Firestore business workspace.'
-                  : 'Local preview session only. Sign in to create and persist a cloud business workspace.'}
+                  ? 'Changes sync directly to your protected cloud business workspace.'
+                  : 'Local browser workspace: saved automatically in this browser only. Sign in with Google for cloud backup across devices.'}
             </p>
           </div>
           {savedBanner && (
@@ -234,7 +234,7 @@ export function SettingsPage({
 
           <div>
             <label htmlFor="set-opening" className="block text-xs font-medium text-slate-700 mb-1">
-              Opening Cash Balance ({currency})
+              Opening Cash Balance ({currency}) — Before First Recorded Transaction
             </label>
             <input
               id="set-opening"
@@ -245,6 +245,15 @@ export function SettingsPage({
               onChange={(e) => setOpeningCashBalance(e.target.value)}
               className="w-full px-3 py-2 text-sm border border-slate-200 rounded-lg font-mono tabular-nums focus:outline-none focus:ring-2 focus:ring-emerald-600"
             />
+            <p className="text-[11px] text-slate-600 mt-1.5 leading-relaxed">
+              This is the cash you had <strong>before</strong> your oldest recorded transaction.
+              CashLens adds all inflows and subtracts all expenses after this starting point.
+            </p>
+            <div className="mt-1.5 p-2 rounded-md bg-amber-50/85 border border-amber-200/90 text-[11px] text-amber-950 leading-relaxed">
+              <strong>Importing historical bank statements?</strong> Do not enter today&apos;s
+              closing balance here—enter the starting balance from the beginning of your earliest
+              statement period, or past transactions will be counted twice.
+            </div>
           </div>
 
           <div>
@@ -350,8 +359,9 @@ export function SettingsPage({
             Configure Another Business Sector
           </h2>
           <p className="text-xs text-slate-600 leading-relaxed">
-            Create a clean ledger tailored to Retail, Hospitality, Professional Services,
-            Logistics, or Manufacturing to import your own CSV or Excel records.
+            {isAuthenticated
+              ? 'Create a cloud-saved ledger tailored to Retail, Hospitality, Professional Services, Logistics, or Manufacturing to import your own CSV or Excel records.'
+              : 'Start a clean local ledger saved in this browser for Retail, Hospitality, Services, Logistics, or Manufacturing. Sign in anytime to save to cloud storage.'}
           </p>
 
           <div className="space-y-2.5 pt-1">

@@ -24,7 +24,12 @@ import {
 } from 'firebase/firestore';
 import firebaseConfig from '../../firebase-applet-config.json';
 import { isRegisteredBusinessId } from '../data/demoBusiness';
-import { decodeTraceabilityNotes, encodeTraceabilityNotes } from './traceability';
+import {
+  decodeInvoiceIssueDateNotes,
+  decodeTraceabilityNotes,
+  encodeInvoiceIssueDateNotes,
+  encodeTraceabilityNotes,
+} from './traceability';
 import {
   BLUEPRINT_LIMITS,
   type Business,
@@ -341,6 +346,9 @@ export function subscribeToBusinessReceivables(
         const data = d.data();
         const recordBizId = String(data.businessId || businessId);
         if (recordBizId !== businessId) continue;
+        const decodedNotes = decodeInvoiceIssueDateNotes(
+          data.notes ? String(data.notes) : ''
+        );
         list.push({
           id: String(data.id || d.id),
           businessId: recordBizId,
@@ -349,8 +357,9 @@ export function subscribeToBusinessReceivables(
           amount: Number(data.amount),
           amountPaid: Number(data.amountPaid ?? 0),
           dueDate: String(data.dueDate),
+          issueDate: decodedNotes.issueDate,
           status: data.status || 'open',
-          notes: data.notes ? String(data.notes) : undefined,
+          notes: decodedNotes.cleanNotes || undefined,
         });
       }
       onData(list);
@@ -389,6 +398,9 @@ export function subscribeToBusinessPayables(
         const data = d.data();
         const recordBizId = String(data.businessId || businessId);
         if (recordBizId !== businessId) continue;
+        const decodedNotes = decodeInvoiceIssueDateNotes(
+          data.notes ? String(data.notes) : ''
+        );
         list.push({
           id: String(data.id || d.id),
           businessId: recordBizId,
@@ -397,9 +409,10 @@ export function subscribeToBusinessPayables(
           amount: Number(data.amount),
           amountPaid: Number(data.amountPaid ?? 0),
           dueDate: String(data.dueDate),
+          issueDate: decodedNotes.issueDate,
           category: data.category ? String(data.category) : undefined,
           status: data.status || 'open',
-          notes: data.notes ? String(data.notes) : undefined,
+          notes: decodedNotes.cleanNotes || undefined,
         });
       }
       onData(list);
@@ -755,6 +768,7 @@ export async function upsertReceivableRecord(
   }
   const safeId = sanitizeFirestoreId(rec.id);
   const path = `businesses/${safeBizId}/receivables/${safeId}`;
+  const encodedNotes = encodeInvoiceIssueDateNotes(rec.notes, rec.issueDate);
   try {
     if (isNew) {
       await setDoc(doc(db, 'businesses', safeBizId, 'receivables', safeId), {
@@ -767,7 +781,7 @@ export async function upsertReceivableRecord(
         amountPaid: Math.max(0, Math.min(Number(rec.amount), Number(rec.amountPaid) || 0)),
         dueDate: rec.dueDate,
         status: rec.status,
-        notes: (rec.notes || '').trim().slice(0, 300),
+        notes: encodedNotes,
         createdAt: serverTimestamp(),
         updatedAt: serverTimestamp(),
       });
@@ -779,7 +793,7 @@ export async function upsertReceivableRecord(
         amountPaid: Math.max(0, Math.min(Number(rec.amount), Number(rec.amountPaid) || 0)),
         dueDate: rec.dueDate,
         status: rec.status,
-        notes: (rec.notes || '').trim().slice(0, 300),
+        notes: encodedNotes,
         updatedAt: serverTimestamp(),
       });
     }
@@ -800,6 +814,7 @@ export async function upsertPayableRecord(
   }
   const safeId = sanitizeFirestoreId(pay.id);
   const path = `businesses/${safeBizId}/payables/${safeId}`;
+  const encodedNotes = encodeInvoiceIssueDateNotes(pay.notes, pay.issueDate);
   try {
     if (isNew) {
       await setDoc(doc(db, 'businesses', safeBizId, 'payables', safeId), {
@@ -813,7 +828,7 @@ export async function upsertPayableRecord(
         dueDate: pay.dueDate,
         status: pay.status,
         category: (pay.category || 'Supplier Bill').trim().slice(0, 80),
-        notes: (pay.notes || '').trim().slice(0, 300),
+        notes: encodedNotes,
         createdAt: serverTimestamp(),
         updatedAt: serverTimestamp(),
       });
@@ -826,7 +841,7 @@ export async function upsertPayableRecord(
         dueDate: pay.dueDate,
         status: pay.status,
         category: (pay.category || 'Supplier Bill').trim().slice(0, 80),
-        notes: (pay.notes || '').trim().slice(0, 300),
+        notes: encodedNotes,
         updatedAt: serverTimestamp(),
       });
     }

@@ -1,6 +1,7 @@
 import 'dotenv/config';
 import express from 'express';
 import fs from 'fs';
+import http from 'http';
 import path from 'path';
 import { fileURLToPath } from 'url';
 import { createApiApp } from './src/server/app.ts';
@@ -8,19 +9,57 @@ import { createApiApp } from './src/server/app.ts';
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 
-const PORT = Number(process.env.PORT) || 3000;
+function readCliFlag(flagName: string): string | undefined {
+  const args = process.argv.slice(2);
+  for (let i = 0; i < args.length; i++) {
+    const arg = args[i];
+    if (arg === `--${flagName}` && args[i + 1] && !args[i + 1].startsWith('--')) {
+      return args[i + 1];
+    }
+    if (arg.startsWith(`--${flagName}=`)) {
+      return arg.slice(`--${flagName}=`.length);
+    }
+  }
+  return undefined;
+}
+
+const rawPort = readCliFlag('port') || process.env.npm_config_port || process.env.PORT;
+const parsedPort = Number(rawPort);
+const PORT = Number.isInteger(parsedPort) && parsedPort > 0 ? parsedPort : 3000;
+const HOST = readCliFlag('host') || '0.0.0.0';
 
 async function startServer() {
   const app = createApiApp();
+  const httpServer = http.createServer(app);
 
   const isProd = process.env.NODE_ENV === 'production';
   if (!isProd) {
-    const { createServer: createViteServer } = await import('vite');
-    const vite = await createViteServer({
-      server: { middlewareMode: true },
-      appType: 'spa',
+    const vitePromise = import('vite').then(({ createServer: createViteServer }) =>
+      createViteServer({
+        server: {
+          middlewareMode: true,
+          hmr: process.env.DISABLE_HMR === 'true' ? false : { server: httpServer },
+        },
+        appType: 'spa',
+      })
+    );
+
+    vitePromise.catch((err) => {
+      console.error(
+        'Failed to initialize Vite dev middleware:',
+        err instanceof Error ? err.message : 'Unexpected Vite startup error'
+      );
+      process.exit(1);
     });
-    app.use(vite.middlewares);
+
+    app.use(async (req, res, next) => {
+      try {
+        const vite = await vitePromise;
+        vite.middlewares(req, res, next);
+      } catch (err) {
+        next(err);
+      }
+    });
   } else {
     const distPath = path.resolve(__dirname, 'dist');
     app.use(express.static(distPath));
@@ -34,8 +73,8 @@ async function startServer() {
     });
   }
 
-  app.listen(PORT, '0.0.0.0', () => {
-    console.log(`CashLens AI server listening on http://0.0.0.0:${PORT}`);
+  httpServer.listen(PORT, HOST, () => {
+    console.log(`CashLens AI server listening on http://${HOST}:${PORT}`);
   });
 }
 

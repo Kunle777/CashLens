@@ -910,27 +910,54 @@ export function resolveQuestionIntentAndPeriod(
 
   let periodWindow: ResolvedPeriodWindow | null = null;
 
-  // Check explicit month names (e.g. "in October", "November expenses", "July")
+  // Check explicit month names safely (guarding against English modal verb "may").
+  // When multiple months appear (e.g. "Compare October vs November" or "October compared to September"),
+  // select the chronologically latest target month so previousLabel covers the earlier baseline month.
+  const matchedMonths: Array<{ monthIndex: number; targetYear: number; position: number }> = [];
   for (let m = 0; m < MONTH_NAMES.length; m += 1) {
     const name = MONTH_NAMES[m];
     const short = name.slice(0, 3);
-    const regex = new RegExp(`\\b(${name}|${short})\\b`, 'i');
-    if (regex.test(q)) {
-      const targetYear = m > refMonth0 ? refYear - 1 : refYear;
-      const range = getMonthRange(targetYear, m);
-      const isCurrentMonth = targetYear === refYear && m === refMonth0;
-      periodWindow = {
-        label: range.label,
-        startDate: range.startDate,
-        endDate: isCurrentMonth ? refDate : range.endDate,
-        previousLabel: range.previousLabel,
-        previousStartDate: range.previousStartDate,
-        previousEndDate: range.previousEndDate,
-        inferredFromQuestion: true,
-        standardPeriod: null,
-      };
-      break;
+    const regex =
+      m === 4
+        ? /(?:\b(?:in|for|during|from|since|before|after|until|till|of|on|by|compare|vs|versus)\s+may\b|\bmay\s+(?:20\d{2}|expenses?|income|sales|revenue|cash|spending|outflows?|inflows?|numbers?|figures?|ledger|records?|summary|report)\b)(?:\s+(20\d{2}))?/i
+        : new RegExp(`\\b(?:${name}|${short})\\b(?:\\s+(20\\d{2}))?`, 'i');
+
+    const match = regex.exec(q);
+    if (match) {
+      const explicitYearStr = match[1] && /^20\d{2}$/.test(match[1]) ? match[1] : null;
+      const targetYear = explicitYearStr
+        ? Number(explicitYearStr)
+        : m > refMonth0
+          ? refYear - 1
+          : refYear;
+      matchedMonths.push({
+        monthIndex: m,
+        targetYear,
+        position: match.index,
+      });
     }
+  }
+
+  if (matchedMonths.length > 0) {
+    matchedMonths.sort((a, b) => {
+      const aScore = a.targetYear * 12 + a.monthIndex;
+      const bScore = b.targetYear * 12 + b.monthIndex;
+      if (bScore !== aScore) return bScore - aScore;
+      return b.position - a.position;
+    });
+    const chosen = matchedMonths[0];
+    const range = getMonthRange(chosen.targetYear, chosen.monthIndex);
+    const isCurrentMonth = chosen.targetYear === refYear && chosen.monthIndex === refMonth0;
+    periodWindow = {
+      label: range.label,
+      startDate: range.startDate,
+      endDate: isCurrentMonth ? refDate : range.endDate,
+      previousLabel: range.previousLabel,
+      previousStartDate: range.previousStartDate,
+      previousEndDate: range.previousEndDate,
+      inferredFromQuestion: true,
+      standardPeriod: null,
+    };
   }
 
   if (!periodWindow) {
@@ -1000,7 +1027,11 @@ export function resolveQuestionIntentAndPeriod(
         inferredFromQuestion: true,
         standardPeriod: 'ytd',
       };
-    } else if (/\b(all time|overall|entire history|all records)\b/i.test(q)) {
+    } else if (
+      /\b(all time|overall|entire history|all records|all recorded dates|all dates|since inception|from the beginning)\b/i.test(
+        q
+      )
+    ) {
       const cur = getPeriodBounds('all', transactions, refDate);
       const prev = getPreviousEquivalentBounds(cur);
       periodWindow = {
@@ -1032,29 +1063,33 @@ export function resolveQuestionIntentAndPeriod(
   }
 
   const cashFlowAndDrivers =
-    /\b(cash|position|reduc|drop|decreas|shrink|low|balance|liquidity|movement|margin|profit|even though|why)\b/i.test(
+    /\b(cash|position|reduc|drop|decreas|shrink|low|balance|liquidity|movement|margin|profit|loss|even though|why|perform)\b/i.test(
       q
     );
   const expenses =
-    /\b(expense|spend|spent|cost|outflow|diesel|haulage|transport|rent|salary|salaries|payroll|utility|utilities|largest|highest|biggest|increas|spike|rose|up)\b/i.test(
+    /\b(expense|spend|spent|cost|outflow|diesel|fuel|haulage|transport|rent|salary|salaries|payroll|wage|wages|staff|utility|utilities|stock|inventory|maintenance|tax|levy|levies|charge|charges|fee|fees|commission|bank|largest|highest|biggest|increas|spike|rose|up|sweep|voided|excluded)\b/i.test(
       q
     );
   const incomeAndSales =
-    /\b(sale|sales|income|revenue|inflow|earned|received|receipt|collection)\b/i.test(q);
+    /\b(sale|sales|income|revenue|turnover|inflow|earned|received|receipt|collection|pos|rebate|paid us|pay us)\b/i.test(
+      q
+    );
   const receivables =
-    /\b(owe|owes|owing|receivable|debtor|customer|invoice|unpaid|overdue|collect|collection)\b/i.test(
+    /\b(owe|owes|owing|receivable|debtor|customer|invoice|unpaid|overdue|collect|collection|credit sale|credit invoice)\b/i.test(
       q
     );
   const payables =
-    /\b(payable|supplier|vendor|bill|bills|owed to|creditors|due|stock payment|inventory payment)\b/i.test(
+    /\b(payable|supplier|vendor|bill|bills|owed to|creditors|due|stock payment|inventory payment|payroll)\b/i.test(
       q
     );
   const anomaliesAndAttention =
-    /\b(attention|focus|watch|alert|risk|duplicate|unusual|anomal|flag|review|urgent|this week)\b/i.test(
+    /\b(attention|focus|watch|alert|risk|duplicate|unusual|anomal|flag|review|urgent|this week|voided|sweep|internal transfer|excluded)\b/i.test(
       q
     );
   const forecast =
-    /\b(forecast|project|future|next month|afford|runway|upcoming weeks)\b/i.test(q);
+    /\b(forecast|project|future|next month|next week|next two weeks|next 2 weeks|next few weeks|upcoming weeks|in \d+ (?:days|weeks)|afford|runway|enough (?:cash|money)|can (?:i|we) pay|will (?:i|we) have enough|cover (?:payroll|salaries|bills|rent))\b/i.test(
+      q
+    );
 
   const anyMatched =
     cashFlowAndDrivers ||
@@ -1067,12 +1102,12 @@ export function resolveQuestionIntentAndPeriod(
 
   const focus: QuestionFocusFlags = anyMatched
     ? {
-        cashFlowAndDrivers,
+        cashFlowAndDrivers: cashFlowAndDrivers || forecast,
         expenses: expenses || cashFlowAndDrivers,
         incomeAndSales: incomeAndSales || cashFlowAndDrivers,
-        receivables: receivables || cashFlowAndDrivers || anomaliesAndAttention,
-        payables: payables || cashFlowAndDrivers || anomaliesAndAttention,
-        anomaliesAndAttention: anomaliesAndAttention || cashFlowAndDrivers,
+        receivables: receivables || cashFlowAndDrivers || anomaliesAndAttention || forecast,
+        payables: payables || cashFlowAndDrivers || anomaliesAndAttention || forecast,
+        anomaliesAndAttention: anomaliesAndAttention || cashFlowAndDrivers || forecast,
         forecast,
       }
     : {
@@ -1111,19 +1146,38 @@ function computeWindowBreakdown(
   let curOutflowCount = 0;
   let transferCount = 0;
   let voidedCount = 0;
+  let classifiedValidTotalCount = 0;
 
   const catMap = new Map<
     string,
     { category: string; type: TransactionType; currentMinor: number; previousMinor: number; count: number }
   >();
   const curValidTxs: Array<{ tx: Transaction; amountMinor: number }> = [];
+  const excludedItems: Array<{
+    tx: Transaction;
+    amountMinor: number;
+    exclusionReason: string;
+    inCurrentWindow: boolean;
+  }> = [];
 
   for (const item of classified) {
     if (!item.included) {
       if (item.exclusionReason === 'internal_transfer') transferCount += 1;
       if (item.exclusionReason === 'voided_or_deleted') voidedCount += 1;
+      const inCurrentWindow =
+        isValidIsoDate(item.tx.date) &&
+        item.tx.date >= window.startDate &&
+        item.tx.date <= window.endDate;
+      excludedItems.push({
+        tx: item.tx,
+        amountMinor: item.amountMinor,
+        exclusionReason: item.exclusionReason || 'excluded',
+        inCurrentWindow,
+      });
       continue;
     }
+
+    classifiedValidTotalCount += 1;
 
     const { tx, amountMinor } = item;
     if (tx.date < window.startDate) {
@@ -1205,6 +1259,28 @@ function computeWindowBreakdown(
     })
     .sort((a, b) => Math.abs(b.deltaAmount) - Math.abs(a.deltaAmount));
 
+  const buildCategoryTotalsForType = (type: TransactionType, totalTypeMinor: number) =>
+    Array.from(catMap.values())
+      .filter((c) => c.type === type && c.currentMinor > 0)
+      .sort((a, b) => b.currentMinor - a.currentMinor)
+      .map((c) => ({
+        category: c.category,
+        count: c.count,
+        totalAmount: minorToMajor(c.currentMinor),
+        totalFormatted: formatMinorCurrency(c.currentMinor, cur),
+        sharePercent:
+          totalTypeMinor > 0 ? Math.round((c.currentMinor / totalTypeMinor) * 1000) / 10 : 0,
+      }));
+
+  const expenseCategoryTotals = buildCategoryTotalsForType('expense', curExpenseMinor);
+  const incomeCategoryTotals = buildCategoryTotalsForType('income', curIncomeMinor);
+
+  // Prioritize excluded items within the resolved window, then recent ledger exclusions
+  const sortedExcluded = [...excludedItems].sort((a, b) => {
+    if (a.inCurrentWindow !== b.inCurrentWindow) return a.inCurrentWindow ? -1 : 1;
+    return b.tx.date.localeCompare(a.tx.date);
+  });
+
   return {
     openingAtWindowStartMinor,
     curIncomeMinor,
@@ -1217,6 +1293,7 @@ function computeWindowBreakdown(
     curOutflowCount,
     transferCount,
     voidedCount,
+    classifiedValidTotalCount,
     currentRecordedCashPositionMinor: metrics.recordedCashPositionMinor,
     outstandingReceivablesMinor: metrics.outstandingReceivablesMinor,
     overdueReceivablesMinor: metrics.overdueReceivablesMinor,
@@ -1225,7 +1302,10 @@ function computeWindowBreakdown(
     pendingReceivableCount: metrics.pendingReceivableCount,
     pendingPayableCount: metrics.pendingPayableCount,
     categoryChanges,
+    expenseCategoryTotals,
+    incomeCategoryTotals,
     curValidTxs,
+    excludedItems: sortedExcluded,
   };
 }
 
@@ -1251,10 +1331,15 @@ export function buildQuestionFinancialContext(params: {
   );
 
   const completeness = assessDataCompleteness(transactions, receivables, payables, business);
-  const totalRecordCount = transactions.length + receivables.length + payables.length;
-  const insufficientData = totalRecordCount === 0;
-
   const computed = computeWindowBreakdown(ledger, periodWindow, refDate);
+  const totalRecordCount = transactions.length + receivables.length + payables.length;
+  const insufficientData =
+    totalRecordCount === 0 ||
+    (computed.classifiedValidTotalCount === 0 &&
+      computed.pendingReceivableCount === 0 &&
+      computed.pendingPayableCount === 0);
+  const periodHasTransactions = computed.curValidTxs.length > 0;
+
   const incomeDeltaMinor = subMinor(computed.curIncomeMinor, computed.prevIncomeMinor);
   const expenseDeltaMinor = subMinor(computed.curExpenseMinor, computed.prevExpenseMinor);
 
@@ -1282,6 +1367,13 @@ export function buildQuestionFinancialContext(params: {
       inferredFromQuestion: periodWindow.inferredFromQuestion,
     },
     coreCashMetrics: {
+      periodHasTransactions,
+      ...(!periodHasTransactions
+        ? {
+            emptyPeriodNotice:
+              'Zero valid transactions were recorded within this resolved date window. Report ₦0 for inflows/outflows in this period and do not borrow totals from other periods.',
+          }
+        : {}),
       openingCashAtPeriodStart: formatMinorCurrency(computed.openingAtWindowStartMinor, cur),
       totalIncomeReceivedInPeriod: formatMinorCurrency(computed.curIncomeMinor, cur),
       totalExpensesPaidInPeriod: formatMinorCurrency(computed.curExpenseMinor, cur),
@@ -1324,7 +1416,12 @@ export function buildQuestionFinancialContext(params: {
       previousExpenses: formatMinorCurrency(computed.prevExpenseMinor, cur),
       expenseDelta: `${expenseDeltaMinor >= 0 ? '+' : ''}${formatMinorCurrency(expenseDeltaMinor, cur)}`,
       expenseDeltaPct: pctChange(computed.curExpenseMinor, computed.prevExpenseMinor),
-      topCategoryChanges: computed.categoryChanges.slice(0, 6),
+      topCategoryChanges: computed.categoryChanges.slice(0, 8),
+    };
+
+    scopedContext.categoryTotals = {
+      expenseCategories: computed.expenseCategoryTotals,
+      incomeCategories: computed.incomeCategoryTotals,
     };
   }
 
@@ -1348,10 +1445,12 @@ export function buildQuestionFinancialContext(params: {
     scopedContext.expenseBreakdownAndEvidence = {
       supplierAndInventoryPaymentsTotal: formatMinorCurrency(supplierPaidMinor, cur),
       supplierAndInventoryPaymentCount: supplierOutflows.length,
-      largestExpenseTransactionsInPeriod: expenseTxs.slice(0, 8).map((item) => ({
+      largestExpenseTransactionsInPeriod: expenseTxs.slice(0, 15).map((item) => ({
         date: item.tx.date,
         counterparty: item.tx.counterparty,
         category: item.tx.category,
+        account: item.tx.account,
+        paymentMethod: item.tx.paymentMethod,
         amount: formatMinorCurrency(item.amountMinor, cur),
         reference: item.tx.reference,
         description: item.tx.description,
@@ -1366,15 +1465,36 @@ export function buildQuestionFinancialContext(params: {
       .sort((a, b) => b.amountMinor - a.amountMinor);
 
     scopedContext.incomeBreakdownAndEvidence = {
-      largestIncomeTransactionsInPeriod: incomeTxs.slice(0, 6).map((item) => ({
+      largestIncomeTransactionsInPeriod: incomeTxs.slice(0, 10).map((item) => ({
         date: item.tx.date,
         counterparty: item.tx.counterparty,
         category: item.tx.category,
+        account: item.tx.account,
+        paymentMethod: item.tx.paymentMethod,
         amount: formatMinorCurrency(item.amountMinor, cur),
         reference: item.tx.reference,
         description: item.tx.description,
+        isLinkedInvoiceSettlement: Boolean(item.tx.linkedInvoiceId),
       })),
     };
+  }
+
+  if (
+    computed.excludedItems.length > 0 &&
+    (focus.anomaliesAndAttention || focus.expenses || focus.cashFlowAndDrivers)
+  ) {
+    scopedContext.excludedTransactionsInPeriod = computed.excludedItems.slice(0, 10).map((item) => ({
+      date: item.tx.date,
+      counterparty: item.tx.counterparty,
+      category: item.tx.category,
+      account: item.tx.account,
+      amount: formatMinorCurrency(item.amountMinor, cur),
+      reference: item.tx.reference,
+      description: item.tx.description,
+      status: item.tx.status,
+      exclusionReason: item.exclusionReason,
+      inResolvedPeriod: item.inCurrentWindow,
+    }));
   }
 
   if (focus.receivables) {
@@ -1575,7 +1695,10 @@ export function buildWeeklyInsightServerContext(params: {
     topExpenseCategories: expenseCategories.slice(0, 5),
     topIncomeCategories: incomeCategories.slice(0, 4),
     openReceivables: receivables
-      .filter((r) => r.status !== 'paid' && r.status !== 'voided')
+      .filter((r) => {
+        if (r.status === 'paid' || r.status === 'voided') return false;
+        return subMinor(parseToMinorUnits(r.amount) ?? 0, parseToMinorUnits(r.amountPaid) ?? 0) > 0;
+      })
       .map((r) => ({
         customerName: r.customerName,
         invoiceReference: r.invoiceReference,
@@ -1586,7 +1709,10 @@ export function buildWeeklyInsightServerContext(params: {
         isOverdue: isValidIsoDate(r.dueDate) && r.dueDate < refDate,
       })),
     openPayables: payables
-      .filter((p) => p.status !== 'paid' && p.status !== 'voided')
+      .filter((p) => {
+        if (p.status === 'paid' || p.status === 'voided') return false;
+        return subMinor(parseToMinorUnits(p.amount) ?? 0, parseToMinorUnits(p.amountPaid) ?? 0) > 0;
+      })
       .map((p) => ({
         supplierName: p.supplierName,
         invoiceReference: p.invoiceReference,

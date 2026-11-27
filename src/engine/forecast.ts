@@ -499,20 +499,27 @@ export function simulateScenario(
 
   if (params.scenarioType === 'stock_purchase') {
     const uplift = 1 + Math.max(0, params.resaleUpliftPct ?? 18) / 100;
-    const sellWeeks = Math.max(2, Math.min(totalWeeks, params.sellThroughWeeks ?? 6));
+    const sellWeeks = Math.max(2, params.sellThroughWeeks ?? 6);
     const expectedRecoveryPerWeekMinor = Math.round((amountMinor * uplift) / sellWeeks);
+    const recoveryEndWeek = Math.min(totalWeeks, 1 + sellWeeks);
+    const activeRecoveryWeeks = Math.max(0, recoveryEndWeek - 1);
 
     for (let i = 1; i < points.length; i += 1) {
       if (i === 1) cumulativeDeltaMinor = subMinor(cumulativeDeltaMinor, amountMinor);
-      if (i >= 2 && i <= sellWeeks + 1) {
+      if (i >= 2 && i <= recoveryEndWeek) {
         cumulativeDeltaMinor = addMinor(cumulativeDeltaMinor, expectedRecoveryPerWeekMinor);
       }
       const baseMinor = toMinorUnitsSafe(points[i].projectedBalance, 0);
       points[i].scenarioBalance = minorToMajor(addMinor(baseMinor, cumulativeDeltaMinor));
     }
-    explanation = `Paying ${formatMinorCurrency(amountMinor, cur)} upfront reduces Week 1 cash by ${formatMinorCurrency(amountMinor, cur)}, then recovers via stock sales over ${sellWeeks} weeks at an assumed ${params.resaleUpliftPct ?? 18}% margin uplift (net ${totalWeeks}-week cash effect: ${cumulativeDeltaMinor >= 0 ? '+' : ''}${formatMinorCurrency(cumulativeDeltaMinor, cur)}).`;
+    const horizonNote =
+      activeRecoveryWeeks < sellWeeks
+        ? ` (${activeRecoveryWeeks} of ${sellWeeks} recovery weeks fall within this ${totalWeeks}-week horizon)`
+        : '';
+    explanation = `Paying ${formatMinorCurrency(amountMinor, cur)} upfront reduces Week 1 cash by ${formatMinorCurrency(amountMinor, cur)}, then recovers via stock sales over ${sellWeeks} weeks at an assumed ${params.resaleUpliftPct ?? 18}% margin uplift${horizonNote} (net ${totalWeeks}-week cash effect: ${cumulativeDeltaMinor >= 0 ? '+' : ''}${formatMinorCurrency(cumulativeDeltaMinor, cur)}).`;
   } else if (params.scenarioType === 'large_expense') {
-    const targetWeek = Math.max(1, Math.min(totalWeeks, Math.ceil((params.delayDays || 7) / 7)));
+    const rawDelayDays = Math.max(0, params.delayDays ?? 7);
+    const targetWeek = Math.max(1, Math.min(totalWeeks, Math.ceil((rawDelayDays || 1) / 7)));
     for (let i = 1; i < points.length; i += 1) {
       if (i >= targetWeek) {
         const baseMinor = toMinorUnitsSafe(points[i].projectedBalance, 0);
@@ -521,14 +528,19 @@ export function simulateScenario(
     }
     explanation = `A one-off expense of ${formatMinorCurrency(amountMinor, cur)} in Week ${targetWeek} reduces cash reserves by ${formatMinorCurrency(amountMinor, cur)} across the remaining projection horizon.`;
   } else if (params.scenarioType === 'delayed_receivable') {
-    const delayWeeks = Math.max(1, Math.round((params.delayDays || 30) / 7));
-    for (let i = 1; i < points.length; i += 1) {
-      if (i <= delayWeeks) {
-        const baseMinor = toMinorUnitsSafe(points[i].projectedBalance, 0);
-        points[i].scenarioBalance = minorToMajor(subMinor(baseMinor, amountMinor));
+    const rawDelayDays = Math.max(0, Math.round(params.delayDays ?? 30));
+    if (rawDelayDays === 0) {
+      explanation = `A 0-day delay on ${formatMinorCurrency(amountMinor, cur)} creates no collection timing gap across the projection horizon.`;
+    } else {
+      const delayWeeks = Math.max(1, Math.round(rawDelayDays / 7));
+      for (let i = 1; i < points.length; i += 1) {
+        if (i <= delayWeeks) {
+          const baseMinor = toMinorUnitsSafe(points[i].projectedBalance, 0);
+          points[i].scenarioBalance = minorToMajor(subMinor(baseMinor, amountMinor));
+        }
       }
+      explanation = `Delaying collection of ${formatMinorCurrency(amountMinor, cur)} by ${rawDelayDays} days (${delayWeeks} weeks) creates a temporary ${formatMinorCurrency(amountMinor, cur)} liquidity gap from Week 1 through Week ${Math.min(delayWeeks, totalWeeks)}.`;
     }
-    explanation = `Delaying collection of ${formatMinorCurrency(amountMinor, cur)} by ${params.delayDays} days (${delayWeeks} weeks) creates a temporary ${formatMinorCurrency(amountMinor, cur)} liquidity gap from Week 1 through Week ${Math.min(delayWeeks, totalWeeks)}.`;
   } else if (params.scenarioType === 'opex_change') {
     const classified = classifyTransactions(transactions, business, receivables, payables);
     const activeMonths = new Set(
@@ -543,7 +555,7 @@ export function simulateScenario(
           c.tx.category !== 'Inventory & Stock Purchase'
       )
       .reduce((s, c) => addMinor(s, c.amountMinor), 0);
-    const monthlySpendBaseMinor = Math.round(nonStockExpensesMinor / monthCount) || 150_000_000;
+    const monthlySpendBaseMinor = Math.round(nonStockExpensesMinor / monthCount);
     const monthlyDeltaMinor =
       amountMinor > 0
         ? amountMinor * (params.percentChange < 0 ? -1 : 1)
@@ -555,7 +567,11 @@ export function simulateScenario(
       const baseMinor = toMinorUnitsSafe(points[i].projectedBalance, 0);
       points[i].scenarioBalance = minorToMajor(addMinor(baseMinor, cumulativeDeltaMinor));
     }
-    explanation = `Adjusting monthly operating expenses by ${params.percentChange >= 0 ? '+' : ''}${params.percentChange}% (${formatMinorCurrency(monthlyDeltaMinor, cur)}/month) shifts cumulative ${assumptions.horizonDays}-day cash by ${cumulativeDeltaMinor >= 0 ? '+' : ''}${formatMinorCurrency(cumulativeDeltaMinor, cur)}.`;
+    if (amountMinor === 0 && monthlySpendBaseMinor === 0) {
+      explanation = `No historical non-stock operating expenses were found to scale by ${params.percentChange >= 0 ? '+' : ''}${params.percentChange}% (0/month impact). Enter an explicit monthly amount to simulate OPEX changes from zero baseline.`;
+    } else {
+      explanation = `Adjusting monthly operating expenses by ${params.percentChange >= 0 ? '+' : ''}${params.percentChange}% (${formatMinorCurrency(monthlyDeltaMinor, cur)}/month) shifts cumulative ${assumptions.horizonDays}-day cash by ${cumulativeDeltaMinor >= 0 ? '+' : ''}${formatMinorCurrency(cumulativeDeltaMinor, cur)}.`;
+    }
   }
 
   const baselineEndingCash = points[points.length - 1].projectedBalance;

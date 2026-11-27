@@ -414,15 +414,18 @@ export function createApiApp(): express.Express {
         'You MUST answer strictly from the verified, question-scoped financial context supplied below.',
         '',
         'STRICT GUARDRAILS:',
-        '- NEVER invent transactions, balances, customers, or suppliers.',
-        '- NEVER calculate financial totals from guesses; cite only the deterministic figures in the context.',
-        '- NEVER claim a business is profitable based only on cash inflows, bank statements, or cash balance. Always distinguish cash position/movement from profit.',
-        '- NEVER present forecasts or projections as guaranteed outcomes.',
+        '- NEVER invent transactions, balances, customers, or suppliers. If a named person/company or transaction is absent from the scoped context, state clearly that no matching record exists and leave evidenceTransactions empty.',
+        '- NEVER calculate financial totals from guesses; cite only the deterministic figures in the context (including categoryTotals for category spend/income and periodOverPeriodComparison for comparisons).',
+        '- NEVER claim a business is profitable based only on cash inflows, bank statements, or cash balance. Always distinguish cash position/movement from accrual profit/loss.',
+        '- NEVER treat unpaid customer receivables as cash received or add them to recorded cash position.',
+        '- NEVER present forecasts or projections as guaranteed outcomes; explicitly state illustrative assumptions (e.g. 85% collection rate).',
         '- NEVER give tax, investment, or lending guarantees.',
+        '- If coreCashMetrics.periodHasTransactions is false, clearly state that ₦0 and zero valid transactions were recorded during that resolved period and do NOT borrow totals from other periods.',
+        '- When excludedTransactionsInPeriod is present and relevant (e.g. internal transfers or voided entries), cite the exact reference, date, amount, and exclusion reason to explain why it was excluded.',
         '- NEVER pretend missing records exist. If insufficientData is true or records needed to answer the question are missing, state clearly what is missing rather than guessing.',
         '',
         insufficientData
-          ? 'IMPORTANT: This workspace currently has no recorded transactions, receivables, or payables. Explain clearly what records are missing and what the owner needs to add or import.'
+          ? 'IMPORTANT: This workspace currently has no valid recorded transactions, receivables, or payables. Explain clearly what records are missing and what the owner needs to add or import.'
           : 'Explain clearly using exact currency figures, percentages, dates, and real counterparties from the scoped context.',
         '',
         'SCOPED BUSINESS FINANCIAL CONTEXT:',
@@ -583,17 +586,19 @@ export function createApiApp(): express.Express {
         'Extract the business owner statement into a clean structured draft record.',
         'You MUST clearly distinguish between:',
         '1. "transaction": Actual completed cash inflow (income) or cash outflow (expense) that already happened.',
-        '2. "receivable": Unpaid money a customer still owes the business (credit sale / unpaid invoice — NOT received cash).',
-        '3. "payable": Unpaid money the business owes a supplier or vendor (unpaid bill — NOT yet paid).',
-        '4. "estimate": Rough guess, projection, budget hope, or uncertain future expectation (e.g. "around", "maybe", "will probably cost next month").',
+        '2. "receivable": Unpaid money a customer still owes the business (credit sale / "on credit" / "payable in X days" / unpaid invoice — MUST use recordKind="receivable" and paymentMethod="Credit Invoice", NEVER "transaction").',
+        '3. "payable": Unpaid money the business owes a supplier or vendor (credit bill / unpaid bill — MUST use recordKind="payable" and paymentMethod="Credit Invoice").',
+        '4. "estimate": Rough guess, projection, budget hope, or uncertain future expectation (e.g. "around", "maybe", "expect", "will probably cost next month").',
         '',
         'STRICT RULES:',
         '- NEVER invent missing names, dates, invoice references, or exact amounts.',
+        '- If the statement describes moving/sweeping money between two of the business own accounts in business.ownedAccounts (an internal account transfer), set category="Internal Transfer", recordKind="estimate", isAmbiguous=true, and explain in clarificationQuestion that internal transfers do not change total business cash and should be flagged as Internal Transfer on Transactions.',
         '- If the counterparty is omitted (e.g. "I paid ₦45,000 for transportation") or generic (e.g. "my supplier", "a customer"), leave counterparty as "" (empty string), set isAmbiguous=true, include "counterparty" in missingFields, and ask a clear clarificationQuestion.',
         '- Resolve relative dates ("today", "yesterday") using referenceToday. If NO date is given for an actual transaction, leave date as "" (empty string), include "date" in missingFields, and set isAmbiguous=true (unless user explicitly says today).',
-        '- For "receivable" or "payable", if no due date is stated, set dueDate to "" and include "dueDate" in missingFields and ask when payment is due.',
-        '- If the user says they paid a supplier and openPayables exist in context, mention matching suppliers in clarificationQuestion or ask whether it settles an existing bill.',
-        '- Choose the closest category from allowedIncomeCategories or allowedExpenseCategories.',
+        '- If the user enters a negative amount (e.g. "-₦20,000") or an impossible calendar date (e.g. "2026-02-30"), set amount=0 or date="", isAmbiguous=true, include "amount"/"date" in missingFields, and ask for clarification instead of flipping signs or guessing dates.',
+        '- For "receivable" or "payable", if payment terms like "in 14 days" are given, compute dueDate relative to date/referenceToday; if no due date or terms are stated, set dueDate to "" and include "dueDate" in missingFields and ask when payment is due.',
+        '- If the user says they paid a supplier and openPayables exist in context, match linkedInvoiceId only when the supplier or reference clearly matches an open payable; otherwise ask whether it settles an existing bill.',
+        '- Choose the closest category from allowedIncomeCategories or allowedExpenseCategories matching the transaction type.',
         '- If currentDraft and prior conversation are supplied, treat the new message as clarification/refinement and preserve already confirmed fields unless updated by the user.',
         '',
         'BUSINESS CONTEXT:',
@@ -740,7 +745,7 @@ export function createApiApp(): express.Express {
       }
 
       const rawParsed = JSON.parse(rawJson) as RawExtractedEntryPayload;
-      const result = normalizeAndValidateExtractedEntry(rawParsed, ledger, referenceToday);
+      const result = normalizeAndValidateExtractedEntry(rawParsed, ledger, referenceToday, message.trim());
       res.json({ ...result, modelUsed, usedFallback });
     } catch (err) {
       sendClassifiedGeminiError(res, err);

@@ -85,8 +85,25 @@ export function classifyTransactions(
   const receivableIds = new Set(receivables.map((r) => r.id));
   const payableIds = new Set(payables.map((p) => p.id));
 
-  // Track exact invoice reference + amount + date signatures already matched via linkedInvoiceId
+  // Pre-collect invoice reference + amount + date signatures already matched via linkedInvoiceId
+  // so duplicate detection is order-independent (e.g. when transactions are sorted newest-first).
   const seenLinkedInvoiceSignatures = new Set<string>();
+  for (const tx of transactions) {
+    if (tx.status === 'voided' || tx.status === 'deleted' || tx.status === 'pending') continue;
+    if (!isValidIsoDate(tx.date)) continue;
+    const amountMinor = parseToMinorUnits(tx.amount);
+    if (amountMinor === null || amountMinor <= 0) continue;
+    if (isBusinessInternalTransfer(tx, business)) continue;
+    if (
+      tx.linkedInvoiceId &&
+      (receivableIds.has(tx.linkedInvoiceId) || payableIds.has(tx.linkedInvoiceId))
+    ) {
+      const normRef = normalizeName(tx.reference);
+      if (normRef) {
+        seenLinkedInvoiceSignatures.add(`${tx.type}:${normRef}:${amountMinor}:${tx.date}`);
+      }
+    }
+  }
 
   return transactions.map((tx) => {
     if (tx.status === 'voided' || tx.status === 'deleted') {
@@ -113,8 +130,8 @@ export function classifyTransactions(
     }
 
     // Prevent double-counting a transaction and its corresponding invoice payment:
-    // If a transaction explicitly links to an invoice ID, track the (linkedInvoiceId + reference + amount + date)
-    // and also guard against a second duplicate payment entry for the same invoice reference on the same day & amount.
+    // If a transaction explicitly links to an invoice ID, track the (linkedInvoiceId + amount + date)
+    // and also guard against any unlinked duplicate payment entry for the same invoice reference on the same day & amount.
     if (tx.linkedInvoiceId) {
       const key = `${tx.type}:${tx.linkedInvoiceId}:${amountMinor}:${tx.date}`;
       if (seenInvoicePayments.has(key)) {
@@ -126,13 +143,6 @@ export function classifyTransactions(
         };
       }
       seenInvoicePayments.add(key);
-
-      if (receivableIds.has(tx.linkedInvoiceId) || payableIds.has(tx.linkedInvoiceId)) {
-        const sig = `${tx.type}:${normalizeName(tx.reference)}:${amountMinor}:${tx.date}`;
-        if (normalizeName(tx.reference)) {
-          seenLinkedInvoiceSignatures.add(sig);
-        }
-      }
     } else if (normalizeName(tx.reference)) {
       const sig = `${tx.type}:${normalizeName(tx.reference)}:${amountMinor}:${tx.date}`;
       if (seenLinkedInvoiceSignatures.has(sig)) {
@@ -313,9 +323,19 @@ export function normalizeDateInput(raw: string): string | null {
     return null;
   }
 
+  const ymd = trimmed.match(/^(\d{4})[/-](\d{1,2})[/-](\d{1,2})$/);
+  if (ymd) {
+    const candidate = `${ymd[1]}-${String(Number(ymd[2])).padStart(2, '0')}-${String(Number(ymd[3])).padStart(2, '0')}`;
+    return isValidIsoDate(candidate) ? candidate : null;
+  }
+
   const parsed = new Date(trimmed);
   if (!Number.isNaN(parsed.getTime())) {
-    const iso = parsed.toISOString().slice(0, 10);
+    const hasExplicitTz = /(?:Z|GMT|UTC|[+-]\d{2}:?\d{2})$/i.test(trimmed);
+    const year = hasExplicitTz ? parsed.getUTCFullYear() : parsed.getFullYear();
+    const month = (hasExplicitTz ? parsed.getUTCMonth() : parsed.getMonth()) + 1;
+    const day = hasExplicitTz ? parsed.getUTCDate() : parsed.getDate();
+    const iso = `${String(year).padStart(4, '0')}-${String(month).padStart(2, '0')}-${String(day).padStart(2, '0')}`;
     if (isValidIsoDate(iso)) return iso;
   }
   return null;

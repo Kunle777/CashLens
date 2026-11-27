@@ -490,6 +490,14 @@ export function ImportModal({
                   <span>Download Sample CSV</span>
                 </button>
               </div>
+
+              <div className="p-3.5 bg-amber-50/75 border border-amber-200/90 rounded-xl text-xs text-amber-950 leading-relaxed">
+                <strong className="font-semibold">Importing historical bank or POS statements?</strong>{' '}
+                Ensure your <strong>Opening Cash Balance</strong> in Business Settings is set to
+                the balance <em>before the earliest date in your file</em> — not today&apos;s ending
+                balance, otherwise imported inflows and outflows will be added on top of today&apos;s
+                figure.
+              </div>
             </div>
           )}
 
@@ -688,7 +696,7 @@ export function ImportModal({
 
               {/* Filter tabs & bulk controls */}
               <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-                <div className="inline-flex items-center gap-1 p-1 bg-slate-100 rounded-lg text-xs">
+                <div className="flex items-center gap-1 p-1 bg-slate-100 rounded-lg text-xs overflow-x-auto max-w-full">
                   {(
                     [
                       ['all', `All Rows (${stats.total})`],
@@ -701,7 +709,7 @@ export function ImportModal({
                       key={tabKey}
                       type="button"
                       onClick={() => setFilterTab(tabKey)}
-                      className={`px-3 py-1.5 rounded-md font-medium transition-colors whitespace-nowrap ${
+                      className={`px-3 py-1.5 rounded-md font-medium transition-colors whitespace-nowrap shrink-0 ${
                         filterTab === tabKey
                           ? 'bg-white text-[#0F1E36] shadow-sm'
                           : 'text-slate-600 hover:text-[#0F1E36]'
@@ -748,8 +756,230 @@ export function ImportModal({
                 </div>
               </div>
 
-              {/* Editable Extraction & Validation Table */}
-              <div className="border border-slate-200 rounded-xl overflow-hidden">
+              {/* Mobile Review Cards */}
+              <div className="md:hidden space-y-3 max-h-[48vh] overflow-y-auto pr-0.5">
+                {filteredCandidates.length === 0 ? (
+                  <div className="border border-slate-200 rounded-xl py-8 px-4 text-center text-xs text-slate-500">
+                    No rows match this review filter.
+                  </div>
+                ) : (
+                  filteredCandidates.map((row) => {
+                    const hasInvalid = Boolean(row.validationError);
+                    const hasDuplicate = row.isPossibleDuplicate;
+                    const hasAmbiguity = Boolean(row.ambiguityReason);
+                    const cardTone = hasInvalid
+                      ? 'border-red-200 bg-red-50/35'
+                      : hasDuplicate
+                        ? 'border-amber-300 bg-amber-50/45'
+                        : hasAmbiguity
+                          ? 'border-amber-200 bg-amber-50/20'
+                          : 'border-slate-200 bg-white';
+
+                    return (
+                      <div key={row.tempId} className={`border rounded-xl p-3.5 space-y-3 text-xs ${cardTone}`}>
+                        <div className="flex items-start justify-between gap-2">
+                          <label className="inline-flex items-center gap-2 font-semibold text-[#0F1E36]">
+                            <input
+                              type="checkbox"
+                              aria-label={`Include row ${row.rowNumber} (mobile)`}
+                              checked={row.included}
+                              disabled={hasInvalid}
+                              onChange={(e) =>
+                                updateCandidate(row.tempId, { included: e.target.checked })
+                              }
+                            />
+                            <span className="font-mono text-slate-600">Row #{row.rowNumber}</span>
+                          </label>
+                          <span
+                            className={`text-[11px] font-medium ${
+                              hasInvalid
+                                ? 'text-red-700'
+                                : hasDuplicate || hasAmbiguity
+                                  ? 'text-amber-800'
+                                  : 'text-emerald-700'
+                            }`}
+                          >
+                            {hasInvalid
+                              ? 'Invalid'
+                              : hasDuplicate
+                                ? 'Possible duplicate'
+                                : hasAmbiguity
+                                  ? 'Needs review'
+                                  : 'Ready'}
+                          </span>
+                        </div>
+
+                        {(row.validationError || row.isPossibleDuplicate || row.ambiguityReason) && (
+                          <div className="text-[11px] leading-snug text-slate-700 bg-white/80 border border-slate-200/80 rounded-lg px-2.5 py-1.5">
+                            {row.validationError
+                              ? `Invalid: ${row.validationError}`
+                              : row.isPossibleDuplicate
+                                ? `Duplicate check: ${row.duplicateReason}`
+                                : `Review: ${row.ambiguityReason}`}
+                          </div>
+                        )}
+
+                        <div className="grid grid-cols-2 gap-2.5">
+                          <div>
+                            <label className="block text-[10px] font-medium text-slate-500 mb-1">
+                              Date
+                            </label>
+                            <input
+                              type="text"
+                              aria-label={`Date for row ${row.rowNumber} (mobile)`}
+                              value={row.date}
+                              placeholder="YYYY-MM-DD"
+                              onChange={(e) => updateCandidate(row.tempId, { date: e.target.value })}
+                              className={`w-full px-2.5 py-1.5 border rounded text-xs font-mono bg-white ${
+                                hasInvalid && !/^\d{4}-\d{2}-\d{2}$/.test(row.date)
+                                  ? 'border-red-400'
+                                  : 'border-slate-200'
+                              }`}
+                            />
+                          </div>
+                          <div>
+                            <label className="block text-[10px] font-medium text-slate-500 mb-1">
+                              Amount ({settings.currency})
+                            </label>
+                            <input
+                              type="number"
+                              step="0.01"
+                              min="0"
+                              aria-label={`Amount for row ${row.rowNumber} (mobile)`}
+                              value={row.amount || ''}
+                              onChange={(e) =>
+                                updateCandidate(row.tempId, {
+                                  amount: Number(e.target.value) || 0,
+                                })
+                              }
+                              className={`w-full px-2.5 py-1.5 border rounded text-xs font-mono text-right bg-white ${
+                                hasInvalid && row.amount <= 0 ? 'border-red-400' : 'border-slate-200'
+                              }`}
+                            />
+                          </div>
+                        </div>
+
+                        <div className="grid grid-cols-2 gap-2.5">
+                          <div>
+                            <label className="block text-[10px] font-medium text-slate-500 mb-1">
+                              Type
+                            </label>
+                            <select
+                              aria-label={`Type for row ${row.rowNumber} (mobile)`}
+                              value={row.type}
+                              onChange={(e) =>
+                                updateCandidate(row.tempId, {
+                                  type: e.target.value as TransactionType,
+                                })
+                              }
+                              className="w-full px-2 py-1.5 border border-slate-200 rounded text-xs bg-white"
+                            >
+                              <option value="income">Income</option>
+                              <option value="expense">Expense</option>
+                            </select>
+                          </div>
+                          <div>
+                            <label className="block text-[10px] font-medium text-slate-500 mb-1">
+                              Status
+                            </label>
+                            <select
+                              aria-label={`Status for row ${row.rowNumber} (mobile)`}
+                              value={row.status}
+                              onChange={(e) =>
+                                updateCandidate(row.tempId, {
+                                  status: e.target.value as TransactionStatus,
+                                })
+                              }
+                              className="w-full px-2 py-1.5 border border-slate-200 rounded text-xs bg-white"
+                            >
+                              <option value="valid">Valid</option>
+                              <option value="pending">Pending</option>
+                              <option value="voided">Voided</option>
+                            </select>
+                          </div>
+                        </div>
+
+                        <div className="space-y-2">
+                          <div>
+                            <label className="block text-[10px] font-medium text-slate-500 mb-1">
+                              Counterparty
+                            </label>
+                            <input
+                              type="text"
+                              aria-label={`Counterparty for row ${row.rowNumber} (mobile)`}
+                              value={row.counterparty}
+                              onChange={(e) =>
+                                updateCandidate(row.tempId, { counterparty: e.target.value })
+                              }
+                              className="w-full px-2.5 py-1.5 border border-slate-200 rounded text-xs bg-white font-medium"
+                            />
+                          </div>
+                          <div>
+                            <label className="block text-[10px] font-medium text-slate-500 mb-1">
+                              Description
+                            </label>
+                            <input
+                              type="text"
+                              aria-label={`Description for row ${row.rowNumber} (mobile)`}
+                              value={row.description}
+                              onChange={(e) =>
+                                updateCandidate(row.tempId, { description: e.target.value })
+                              }
+                              className="w-full px-2.5 py-1.5 border border-slate-200 rounded text-xs bg-white"
+                            />
+                          </div>
+                        </div>
+
+                        <div className="grid grid-cols-2 gap-2.5">
+                          <div>
+                            <label className="block text-[10px] font-medium text-slate-500 mb-1">
+                              Category
+                            </label>
+                            <select
+                              aria-label={`Category for row ${row.rowNumber} (mobile)`}
+                              value={
+                                categories.all.includes(row.category) ? row.category : '__other__'
+                              }
+                              onChange={(e) => {
+                                if (e.target.value !== '__other__') {
+                                  updateCandidate(row.tempId, { category: e.target.value });
+                                }
+                              }}
+                              className="w-full px-2 py-1.5 border border-slate-200 rounded text-xs bg-white"
+                            >
+                              {categories.all.map((cat) => (
+                                <option key={cat} value={cat}>
+                                  {cat}
+                                </option>
+                              ))}
+                              {!categories.all.includes(row.category) && (
+                                <option value="__other__">{row.category}</option>
+                              )}
+                            </select>
+                          </div>
+                          <div>
+                            <label className="block text-[10px] font-medium text-slate-500 mb-1">
+                              Reference
+                            </label>
+                            <input
+                              type="text"
+                              aria-label={`Reference for row ${row.rowNumber} (mobile)`}
+                              value={row.reference}
+                              onChange={(e) =>
+                                updateCandidate(row.tempId, { reference: e.target.value })
+                              }
+                              className="w-full px-2.5 py-1.5 border border-slate-200 rounded text-xs font-mono bg-white"
+                            />
+                          </div>
+                        </div>
+                      </div>
+                    );
+                  })
+                )}
+              </div>
+
+              {/* Editable Extraction & Validation Table (Desktop) */}
+              <div className="hidden md:block border border-slate-200 rounded-xl overflow-hidden">
                 <div className="overflow-x-auto max-h-96">
                   <table className="w-full text-left border-collapse text-xs">
                     <thead className="bg-[#F7F8F6] border-b border-slate-200 text-slate-500 sticky top-0 z-10">

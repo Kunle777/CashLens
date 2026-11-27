@@ -1,12 +1,13 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import type { User } from 'firebase/auth';
-import { AlertCircle, Building2, Loader2, RefreshCw } from 'lucide-react';
+import { AlertCircle, AlertTriangle, Building2, Loader2, RefreshCw } from 'lucide-react';
 import { AiAnalystPage } from './components/AiAnalystPage';
 import { CashFlowPage } from './components/CashFlowPage';
 import {
   ConversationalEntryModal,
   type ConfirmedConversationalSavePayload,
 } from './components/ConversationalEntryModal';
+import { CreditRecordModal } from './components/CreditRecordModal';
 import { ErrorBoundary } from './components/ErrorBoundary';
 import { ImportModal } from './components/ImportModal';
 import { OverviewPage } from './components/OverviewPage';
@@ -58,8 +59,20 @@ import {
   getReferenceDate,
   minorToMajor,
   parseToMinorUnits,
-  subMinor,
 } from './lib/finance';
+import {
+  isValidLocalBlankBusiness,
+  loadLocalBlankWorkspace,
+  saveLocalBlankWorkspace,
+  setLocalWorkspaceActiveMode,
+  type PersistedLocalWorkspace,
+} from './lib/localWorkspaceStorage';
+import {
+  preparePayableSettlement,
+  prepareReceivableSettlement,
+  reconcileLinkedInvoiceOnTransactionChange,
+  type SettlementInput,
+} from './lib/settlement';
 import {
   clearLocalTraceabilityCache,
   loadImportedFileHistory,
@@ -106,17 +119,52 @@ function CashLensApp() {
   const [activeSection, setActiveSection] = useState<NavSection>('overview');
   const [mobileNavOpen, setMobileNavOpen] = useState(false);
 
+  // Restore any saved local_blank browser workspace on first load
+  const [initialLocalSnapshot] = useState<PersistedLocalWorkspace | null>(() =>
+    loadLocalBlankWorkspace()
+  );
+  const [savedLocalSnapshot, setSavedLocalSnapshot] = useState<PersistedLocalWorkspace | null>(
+    initialLocalSnapshot
+  );
+  const [localStorageWarning, setLocalStorageWarning] = useState<string | null>(null);
+  const userExplicitModeRef = useRef<'demo' | 'local_blank' | null>(
+    initialLocalSnapshot?.activeWorkspaceMode === 'local_blank' ? 'local_blank' : null
+  );
+  const inFlightSettlementIdsRef = useRef<Set<string>>(new Set());
+
   // Mode: 'demo' shows isolated fictional Nigerian wholesale dataset;
   // 'cloud' binds strictly to the signed-in user's Firestore business;
-  // 'local_blank' supports testing an empty local preview without login.
-  const [workspaceMode, setWorkspaceMode] = useState<'demo' | 'cloud' | 'local_blank'>('demo');
+  // 'local_blank' supports testing a persistent local browser workspace without login.
+  const [workspaceMode, setWorkspaceMode] = useState<'demo' | 'cloud' | 'local_blank'>(() =>
+    initialLocalSnapshot?.activeWorkspaceMode === 'local_blank' ? 'local_blank' : 'demo'
+  );
 
   // Local / Demo State
-  const [localSettings, setLocalSettings] = useState<BusinessSettings>(DEMO_BUSINESS_SETTINGS);
-  const [localTransactions, setLocalTransactions] = useState<TransactionRecord[]>(DEMO_TRANSACTIONS);
-  const [localReceivables, setLocalReceivables] = useState<Receivable[]>(DEMO_RECEIVABLES);
-  const [localPayables, setLocalPayables] = useState<Payable[]>(DEMO_PAYABLES);
-  const [localScenarios, setLocalScenarios] = useState<ScenarioConfig[]>(DEMO_SCENARIOS);
+  const [localSettings, setLocalSettings] = useState<BusinessSettings>(() =>
+    initialLocalSnapshot?.activeWorkspaceMode === 'local_blank'
+      ? initialLocalSnapshot.business
+      : DEMO_BUSINESS_SETTINGS
+  );
+  const [localTransactions, setLocalTransactions] = useState<TransactionRecord[]>(() =>
+    initialLocalSnapshot?.activeWorkspaceMode === 'local_blank'
+      ? initialLocalSnapshot.transactions
+      : DEMO_TRANSACTIONS
+  );
+  const [localReceivables, setLocalReceivables] = useState<Receivable[]>(() =>
+    initialLocalSnapshot?.activeWorkspaceMode === 'local_blank'
+      ? initialLocalSnapshot.receivables
+      : DEMO_RECEIVABLES
+  );
+  const [localPayables, setLocalPayables] = useState<Payable[]>(() =>
+    initialLocalSnapshot?.activeWorkspaceMode === 'local_blank'
+      ? initialLocalSnapshot.payables
+      : DEMO_PAYABLES
+  );
+  const [localScenarios, setLocalScenarios] = useState<ScenarioConfig[]>(() =>
+    initialLocalSnapshot?.activeWorkspaceMode === 'local_blank'
+      ? initialLocalSnapshot.scenarios
+      : DEMO_SCENARIOS
+  );
 
   // Cloud Firestore State
   const [cloudBusinesses, setCloudBusinesses] = useState<BusinessSettings[]>([]);
@@ -139,7 +187,11 @@ function CashLensApp() {
   const [onboardingType, setOnboardingType] = useState<BusinessType>('wholesale_distribution');
   const [creatingOnboardingBiz, setCreatingOnboardingBiz] = useState(false);
 
-  const [period, setPeriod] = useState<ReportingPeriod>('30d');
+  const [period, setPeriod] = useState<ReportingPeriod>(() =>
+    initialLocalSnapshot?.activeWorkspaceMode === 'local_blank'
+      ? initialLocalSnapshot.period
+      : '30d'
+  );
   const [assumptions, setAssumptions] = useState<ForecastAssumptions>({
     horizonDays: 60,
     receivableCollectionRate: 85,
@@ -152,6 +204,11 @@ function CashLensApp() {
   const [transactionsTab, setTransactionsTab] = useState<'ledger' | 'reconciliation'>('ledger');
   const [formModalOpen, setFormModalOpen] = useState(false);
   const [editingTransaction, setEditingTransaction] = useState<TransactionRecord | null>(null);
+  const [creditModalState, setCreditModalState] = useState<{
+    kind: 'receivable' | 'payable';
+    initialReceivable?: Receivable | null;
+    initialPayable?: Payable | null;
+  } | null>(null);
   const [importModalOpen, setImportModalOpen] = useState(false);
   const [conversationalModalOpen, setConversationalModalOpen] = useState(false);
   const [conversationalInitialStatement, setConversationalInitialStatement] = useState<string>('');
@@ -171,12 +228,45 @@ function CashLensApp() {
         setActiveCloudBusinessId('');
         setUserInitiatedDemo(false);
         setWorkspaceMode((prev) => (prev === 'cloud' ? 'demo' : prev));
-      } else if (!userInitiatedDemo) {
+      } else if (!userInitiatedDemo && userExplicitModeRef.current === null) {
         setWorkspaceMode('cloud');
       }
     });
     return unsub;
   }, [userInitiatedDemo]);
+
+  // Persist local_blank workspace continuously to browser localStorage
+  useEffect(() => {
+    if (workspaceMode !== 'local_blank' || !isValidLocalBlankBusiness(localSettings)) {
+      return;
+    }
+    const result = saveLocalBlankWorkspace({
+      activeWorkspaceMode: 'local_blank',
+      business: localSettings,
+      period,
+      transactions: localTransactions,
+      receivables: localReceivables,
+      payables: localPayables,
+      scenarios: localScenarios,
+    });
+    if (!result.saved) {
+      setLocalStorageWarning(
+        result.error ||
+          'Browser storage is unavailable; records in this local workspace cannot persist across reloads.'
+      );
+    } else {
+      setLocalStorageWarning(null);
+      setSavedLocalSnapshot(loadLocalBlankWorkspace());
+    }
+  }, [
+    workspaceMode,
+    localSettings,
+    period,
+    localTransactions,
+    localReceivables,
+    localPayables,
+    localScenarios,
+  ]);
 
   // Subscribe to user's Firestore businesses when signed in
   useEffect(() => {
@@ -363,6 +453,7 @@ function CashLensApp() {
     setAuthError(null);
     setActionError(null);
     try {
+      userExplicitModeRef.current = null;
       setUserInitiatedDemo(false);
       await signInWithGoogle();
       setWorkspaceMode('cloud');
@@ -379,8 +470,8 @@ function CashLensApp() {
     setActionError(null);
     setCloudError(null);
     await signOutUser();
+    userExplicitModeRef.current = null;
     setUserInitiatedDemo(false);
-    setWorkspaceMode('demo');
     setCloudBusinesses([]);
     setActiveCloudBusinessId('');
     setCloudTransactions([]);
@@ -389,6 +480,53 @@ function CashLensApp() {
     setCloudScenarios([]);
     setCloudImportBatches([]);
     setCloudReconciliations([]);
+
+    const persistedLocal = loadLocalBlankWorkspace();
+    setSavedLocalSnapshot(persistedLocal);
+    if (persistedLocal?.activeWorkspaceMode === 'local_blank') {
+      userExplicitModeRef.current = 'local_blank';
+      setWorkspaceMode('local_blank');
+      setLocalSettings(persistedLocal.business);
+      setLocalTransactions(persistedLocal.transactions);
+      setLocalReceivables(persistedLocal.receivables);
+      setLocalPayables(persistedLocal.payables);
+      setLocalScenarios(persistedLocal.scenarios);
+      setPeriod(persistedLocal.period);
+    } else {
+      setWorkspaceMode('demo');
+      setLocalSettings(DEMO_BUSINESS_SETTINGS);
+      setLocalTransactions(DEMO_TRANSACTIONS);
+      setLocalReceivables(DEMO_RECEIVABLES);
+      setLocalPayables(DEMO_PAYABLES);
+      setLocalScenarios(DEMO_SCENARIOS);
+      setPeriod(DEMO_BUSINESS_SETTINGS.reportingPeriod);
+    }
+    setSelectedTransaction(null);
+    setActiveSection('overview');
+  }
+
+  function handleExploreDemo() {
+    setActionError(null);
+    setCloudError(null);
+    // Preserve any existing local_blank browser workspace before switching to demo view
+    if (workspaceMode === 'local_blank' && isValidLocalBlankBusiness(localSettings)) {
+      saveLocalBlankWorkspace({
+        activeWorkspaceMode: 'demo',
+        business: localSettings,
+        period,
+        transactions: localTransactions,
+        receivables: localReceivables,
+        payables: localPayables,
+        scenarios: localScenarios,
+      });
+    } else {
+      setLocalWorkspaceActiveMode('demo');
+    }
+    setSavedLocalSnapshot(loadLocalBlankWorkspace());
+
+    userExplicitModeRef.current = 'demo';
+    setUserInitiatedDemo(true);
+    setWorkspaceMode('demo');
     setLocalSettings(DEMO_BUSINESS_SETTINGS);
     setLocalTransactions(DEMO_TRANSACTIONS);
     setLocalReceivables(DEMO_RECEIVABLES);
@@ -399,17 +537,22 @@ function CashLensApp() {
     setActiveSection('overview');
   }
 
-  function handleExploreDemo() {
+  function handleResumeLocalWorkspace() {
+    const persisted = loadLocalBlankWorkspace();
+    if (!persisted) return;
     setActionError(null);
     setCloudError(null);
-    setUserInitiatedDemo(true);
-    setWorkspaceMode('demo');
-    setLocalSettings(DEMO_BUSINESS_SETTINGS);
-    setLocalTransactions(DEMO_TRANSACTIONS);
-    setLocalReceivables(DEMO_RECEIVABLES);
-    setLocalPayables(DEMO_PAYABLES);
-    setLocalScenarios(DEMO_SCENARIOS);
-    setPeriod(DEMO_BUSINESS_SETTINGS.reportingPeriod);
+    setLocalWorkspaceActiveMode('local_blank');
+    setSavedLocalSnapshot(loadLocalBlankWorkspace());
+    userExplicitModeRef.current = 'local_blank';
+    setUserInitiatedDemo(false);
+    setWorkspaceMode('local_blank');
+    setLocalSettings(persisted.business);
+    setLocalTransactions(persisted.transactions);
+    setLocalReceivables(persisted.receivables);
+    setLocalPayables(persisted.payables);
+    setLocalScenarios(persisted.scenarios);
+    setPeriod(persisted.period);
     setSelectedTransaction(null);
     setActiveSection('overview');
   }
@@ -438,16 +581,37 @@ function CashLensApp() {
     try {
       if (user) {
         await createBusinessWorkspace(user.uid, blankSettings);
+        userExplicitModeRef.current = null;
         setUserInitiatedDemo(false);
         setActiveCloudBusinessId(newId);
         setWorkspaceMode('cloud');
       } else {
+        userExplicitModeRef.current = 'local_blank';
+        setUserInitiatedDemo(false);
         setWorkspaceMode('local_blank');
         setLocalSettings(blankSettings);
         setLocalTransactions([]);
         setLocalReceivables([]);
         setLocalPayables([]);
         setLocalScenarios([]);
+        const saveRes = saveLocalBlankWorkspace({
+          activeWorkspaceMode: 'local_blank',
+          business: blankSettings,
+          period: '30d',
+          transactions: [],
+          receivables: [],
+          payables: [],
+          scenarios: [],
+        });
+        setSavedLocalSnapshot(loadLocalBlankWorkspace());
+        if (!saveRes.saved) {
+          setLocalStorageWarning(
+            saveRes.error ||
+              'Browser storage is unavailable; records in this local workspace cannot persist across reloads.'
+          );
+        } else {
+          setLocalStorageWarning(null);
+        }
       }
       setPeriod('30d');
       setSelectedTransaction(null);
@@ -459,11 +623,62 @@ function CashLensApp() {
     }
   }
 
+  async function applyLinkedInvoiceReconciliation(
+    prevTx: TransactionRecord | null,
+    nextTx: TransactionRecord | null
+  ) {
+    const refDate = getReferenceDate(activeTransactions);
+    const { updatedReceivables, updatedPayables } = reconcileLinkedInvoiceOnTransactionChange({
+      prevTx,
+      nextTx,
+      receivables: activeReceivables,
+      payables: activePayables,
+      referenceToday: refDate,
+    });
+
+    if (updatedReceivables.length === 0 && updatedPayables.length === 0) return;
+
+    if (workspaceMode === 'cloud' && user && activeCloudBusinessId) {
+      for (const rec of updatedReceivables) {
+        await upsertReceivableRecord(
+          activeCloudBusinessId,
+          user.uid,
+          { ...rec, businessId: activeCloudBusinessId },
+          false
+        );
+      }
+      for (const pay of updatedPayables) {
+        await upsertPayableRecord(
+          activeCloudBusinessId,
+          user.uid,
+          { ...pay, businessId: activeCloudBusinessId },
+          false
+        );
+      }
+    } else {
+      if (updatedReceivables.length > 0) {
+        const recMap = new Map(updatedReceivables.map((r) => [r.id, r]));
+        setLocalReceivables((prev) => prev.map((r) => recMap.get(r.id) ?? r));
+      }
+      if (updatedPayables.length > 0) {
+        const payMap = new Map(updatedPayables.map((p) => [p.id, p]));
+        setLocalPayables((prev) => prev.map((p) => payMap.get(p.id) ?? p));
+      }
+    }
+  }
+
   async function handleSaveTransaction(tx: TransactionRecord, isNew: boolean) {
     try {
+      const prevTx = !isNew
+        ? activeTransactions.find((item) => item.id === tx.id) ?? null
+        : null;
+
       if (workspaceMode === 'cloud' && user && activeCloudBusinessId) {
         const scopedTx: TransactionRecord = { ...tx, businessId: activeCloudBusinessId };
         await upsertTransactionRecord(activeCloudBusinessId, user.uid, scopedTx, isNew);
+        if (!isNew) {
+          await applyLinkedInvoiceReconciliation(prevTx, scopedTx);
+        }
         if (selectedTransaction?.id === scopedTx.id) {
           setSelectedTransaction(scopedTx);
         }
@@ -473,6 +688,9 @@ function CashLensApp() {
           if (isNew) return [scopedTx, ...prev];
           return prev.map((item) => (item.id === scopedTx.id ? scopedTx : item));
         });
+        if (!isNew) {
+          await applyLinkedInvoiceReconciliation(prevTx, scopedTx);
+        }
         if (selectedTransaction?.id === scopedTx.id) {
           setSelectedTransaction(scopedTx);
         }
@@ -642,10 +860,14 @@ function CashLensApp() {
 
   async function handleDeleteTransaction(txId: string) {
     try {
+      const prevTx = activeTransactions.find((t) => t.id === txId) ?? null;
       if (workspaceMode === 'cloud' && activeCloudBusinessId) {
         await deleteTransactionRecord(activeCloudBusinessId, txId);
       } else {
         setLocalTransactions((prev) => prev.filter((t) => t.id !== txId));
+      }
+      if (prevTx?.linkedInvoiceId) {
+        await applyLinkedInvoiceReconciliation(prevTx, null);
       }
       if (selectedTransaction?.id === txId) {
         setSelectedTransaction(null);
@@ -668,49 +890,16 @@ function CashLensApp() {
     }
   }
 
-  async function handleRecordReceivablePayment(rec: Receivable, paymentAmount: number) {
-    const amtMinor = parseToMinorUnits(rec.amount) ?? 0;
-    const paidMinor = parseToMinorUnits(rec.amountPaid) ?? 0;
-    const payMinor = Math.min(subMinor(amtMinor, paidMinor), parseToMinorUnits(paymentAmount) ?? 0);
-    if (payMinor <= 0) return;
-
-    const newPaidMinor = addMinor(paidMinor, payMinor);
-    const updatedRec: Receivable = {
-      ...rec,
-      businessId: activeSettings.id,
-      amountPaid: minorToMajor(newPaidMinor),
-      status: newPaidMinor >= amtMinor ? 'paid' : 'partial',
-    };
-
-    const paymentDate = activeSettings.isDemo
-      ? getReferenceDate(activeTransactions)
-      : new Date().toISOString().slice(0, 10);
-
-    const paymentTx: TransactionRecord = {
-      id: `tx-rec-${Date.now()}`,
-      businessId: activeSettings.id,
-      date: paymentDate,
-      description: `Invoice settlement received for ${rec.invoiceReference}`,
-      amount: minorToMajor(payMinor),
-      type: 'income',
-      category: 'Credit Invoice Settlement',
-      paymentMethod: 'Bank Transfer',
-      account: activeSettings.ownedAccounts[0] || 'Main Bank Account',
-      reference: rec.invoiceReference,
-      counterparty: rec.customerName,
-      status: 'valid',
-      source: 'manual',
-      notes: `Linked payment for receivable ${rec.invoiceReference}`,
-      linkedInvoiceId: rec.id,
-    };
-
+  async function handleSaveReceivable(rec: Receivable, isNew: boolean) {
     try {
       if (workspaceMode === 'cloud' && user && activeCloudBusinessId) {
-        await upsertReceivableRecord(activeCloudBusinessId, user.uid, updatedRec, false);
-        await upsertTransactionRecord(activeCloudBusinessId, user.uid, paymentTx, true);
+        const scopedRec: Receivable = { ...rec, businessId: activeCloudBusinessId };
+        await upsertReceivableRecord(activeCloudBusinessId, user.uid, scopedRec, isNew);
       } else {
-        setLocalReceivables((prev) => prev.map((r) => (r.id === rec.id ? updatedRec : r)));
-        setLocalTransactions((prev) => [paymentTx, ...prev]);
+        const scopedRec: Receivable = { ...rec, businessId: activeSettings.id };
+        setLocalReceivables((prev) =>
+          isNew ? [scopedRec, ...prev] : prev.map((item) => (item.id === scopedRec.id ? scopedRec : item))
+        );
       }
     } catch (err) {
       const msg = formatFirestoreUserMessage(err);
@@ -719,54 +908,96 @@ function CashLensApp() {
     }
   }
 
-  async function handleRecordPayablePayment(pay: Payable, paymentAmount: number) {
-    const amtMinor = parseToMinorUnits(pay.amount) ?? 0;
-    const paidMinor = parseToMinorUnits(pay.amountPaid) ?? 0;
-    const payMinor = Math.min(subMinor(amtMinor, paidMinor), parseToMinorUnits(paymentAmount) ?? 0);
-    if (payMinor <= 0) return;
-
-    const newPaidMinor = addMinor(paidMinor, payMinor);
-    const updatedPay: Payable = {
-      ...pay,
-      businessId: activeSettings.id,
-      amountPaid: minorToMajor(newPaidMinor),
-      status: newPaidMinor >= amtMinor ? 'paid' : 'partial',
-    };
-
-    const paymentDate = activeSettings.isDemo
-      ? getReferenceDate(activeTransactions)
-      : new Date().toISOString().slice(0, 10);
-
-    const paymentTx: TransactionRecord = {
-      id: `tx-pay-${Date.now()}`,
-      businessId: activeSettings.id,
-      date: paymentDate,
-      description: `Supplier bill payment for ${pay.invoiceReference}`,
-      amount: minorToMajor(payMinor),
-      type: 'expense',
-      category: pay.category || 'Inventory & Stock Purchase',
-      paymentMethod: 'Bank Transfer',
-      account: activeSettings.ownedAccounts[0] || 'Main Bank Account',
-      reference: pay.invoiceReference,
-      counterparty: pay.supplierName,
-      status: 'valid',
-      source: 'manual',
-      notes: `Linked settlement for payable ${pay.invoiceReference}`,
-      linkedInvoiceId: pay.id,
-    };
-
+  async function handleSavePayable(pay: Payable, isNew: boolean) {
     try {
       if (workspaceMode === 'cloud' && user && activeCloudBusinessId) {
-        await upsertPayableRecord(activeCloudBusinessId, user.uid, updatedPay, false);
-        await upsertTransactionRecord(activeCloudBusinessId, user.uid, paymentTx, true);
+        const scopedPay: Payable = { ...pay, businessId: activeCloudBusinessId };
+        await upsertPayableRecord(activeCloudBusinessId, user.uid, scopedPay, isNew);
       } else {
-        setLocalPayables((prev) => prev.map((p) => (p.id === pay.id ? updatedPay : p)));
-        setLocalTransactions((prev) => [paymentTx, ...prev]);
+        const scopedPay: Payable = { ...pay, businessId: activeSettings.id };
+        setLocalPayables((prev) =>
+          isNew ? [scopedPay, ...prev] : prev.map((item) => (item.id === scopedPay.id ? scopedPay : item))
+        );
       }
     } catch (err) {
       const msg = formatFirestoreUserMessage(err);
       setActionError(msg);
       throw new Error(msg);
+    }
+  }
+
+  async function handleRecordReceivablePayment(rec: Receivable, input: SettlementInput) {
+    const prepared = prepareReceivableSettlement({
+      receivable: rec,
+      input,
+      businessId: activeSettings.id,
+      ownedAccounts: activeSettings.ownedAccounts,
+      existingTransactions: activeTransactions,
+      inFlightIds: inFlightSettlementIdsRef.current,
+    });
+
+    inFlightSettlementIdsRef.current.add(rec.id);
+    try {
+      if (workspaceMode === 'cloud' && user && activeCloudBusinessId) {
+        await upsertReceivableRecord(
+          activeCloudBusinessId,
+          user.uid,
+          prepared.updatedReceivable,
+          false
+        );
+        await upsertTransactionRecord(
+          activeCloudBusinessId,
+          user.uid,
+          prepared.paymentTransaction,
+          true
+        );
+      } else {
+        setLocalReceivables((prev) =>
+          prev.map((r) => (r.id === rec.id ? prepared.updatedReceivable : r))
+        );
+        setLocalTransactions((prev) => [prepared.paymentTransaction, ...prev]);
+      }
+    } catch (err) {
+      const msg = formatFirestoreUserMessage(err);
+      setActionError(msg);
+      throw new Error(msg);
+    } finally {
+      inFlightSettlementIdsRef.current.delete(rec.id);
+    }
+  }
+
+  async function handleRecordPayablePayment(pay: Payable, input: SettlementInput) {
+    const prepared = preparePayableSettlement({
+      payable: pay,
+      input,
+      businessId: activeSettings.id,
+      ownedAccounts: activeSettings.ownedAccounts,
+      existingTransactions: activeTransactions,
+      inFlightIds: inFlightSettlementIdsRef.current,
+    });
+
+    inFlightSettlementIdsRef.current.add(pay.id);
+    try {
+      if (workspaceMode === 'cloud' && user && activeCloudBusinessId) {
+        await upsertPayableRecord(activeCloudBusinessId, user.uid, prepared.updatedPayable, false);
+        await upsertTransactionRecord(
+          activeCloudBusinessId,
+          user.uid,
+          prepared.paymentTransaction,
+          true
+        );
+      } else {
+        setLocalPayables((prev) =>
+          prev.map((p) => (p.id === pay.id ? prepared.updatedPayable : p))
+        );
+        setLocalTransactions((prev) => [prepared.paymentTransaction, ...prev]);
+      }
+    } catch (err) {
+      const msg = formatFirestoreUserMessage(err);
+      setActionError(msg);
+      throw new Error(msg);
+    } finally {
+      inFlightSettlementIdsRef.current.delete(pay.id);
     }
   }
 
@@ -915,10 +1146,15 @@ function CashLensApp() {
         activeSection={activeSection}
         onSelectSection={setActiveSection}
         isDemoMode={workspaceMode === 'demo'}
+        workspaceMode={workspaceMode}
+        hasSavedLocalWorkspace={Boolean(savedLocalSnapshot)}
+        savedLocalBusinessName={savedLocalSnapshot?.business.name}
+        onResumeLocalWorkspace={handleResumeLocalWorkspace}
         onExploreDemo={handleExploreDemo}
         savedBusinesses={cloudBusinesses}
         activeBusinessId={activeCloudBusinessId}
         onSelectSavedBusiness={(id) => {
+          userExplicitModeRef.current = null;
           setUserInitiatedDemo(false);
           setActiveCloudBusinessId(id);
           setWorkspaceMode('cloud');
@@ -933,6 +1169,7 @@ function CashLensApp() {
       <div className="flex-1 min-w-0 flex flex-col">
         <TopBar
           settings={activeSettings}
+          workspaceMode={workspaceMode}
           period={period}
           onChangePeriod={setPeriod}
           alerts={alerts}
@@ -951,14 +1188,29 @@ function CashLensApp() {
             <div>
               <strong className="font-semibold">Demo Workspace:</strong> Viewing fictional NGN
               records for <em>{activeSettings.name}</em>. Demo records never mix with registered
-              accounts.
+              or local accounts.
             </div>
             <div className="flex flex-wrap items-center gap-3 shrink-0">
+              {savedLocalSnapshot && (
+                <>
+                  <button
+                    type="button"
+                    onClick={handleResumeLocalWorkspace}
+                    className="font-semibold text-amber-900 hover:underline whitespace-nowrap"
+                  >
+                    Resume Local Workspace ({savedLocalSnapshot.business.name})
+                  </button>
+                  <span className="text-amber-400" aria-hidden="true">
+                    ·
+                  </span>
+                </>
+              )}
               {user ? (
                 cloudBusinesses.length > 0 ? (
                   <button
                     type="button"
                     onClick={() => {
+                      userExplicitModeRef.current = null;
                       setUserInitiatedDemo(false);
                       setActiveCloudBusinessId((prev) => prev || cloudBusinesses[0].id);
                       setWorkspaceMode('cloud');
@@ -972,6 +1224,7 @@ function CashLensApp() {
                   <button
                     type="button"
                     onClick={() => {
+                      userExplicitModeRef.current = null;
                       setUserInitiatedDemo(false);
                       setWorkspaceMode('cloud');
                     }}
@@ -998,6 +1251,42 @@ function CashLensApp() {
                 className="font-semibold text-emerald-800 hover:underline whitespace-nowrap"
               >
                 Start Clean Workspace
+              </button>
+            </div>
+          </div>
+        )}
+
+        {/* Persistent Local Browser Workspace Warning */}
+        {workspaceMode === 'local_blank' && !activeSettings.isDemo && (
+          <div className="bg-amber-50 border-b border-amber-300 px-4 sm:px-6 lg:px-8 py-2.5 flex flex-col sm:flex-row sm:items-center justify-between gap-2 text-xs text-amber-950">
+            <div className="flex items-start sm:items-center gap-2">
+              <AlertTriangle className="w-4 h-4 text-amber-700 shrink-0 mt-0.5 sm:mt-0" />
+              <div>
+                <strong className="font-semibold">
+                  Local Browser Workspace (Not Cloud Backed Up):
+                </strong>{' '}
+                Records for <em>{activeSettings.name}</em> are saved only in this browser.
+                {localStorageWarning
+                  ? ` ${localStorageWarning}`
+                  : ' Clearing site data or switching devices will lose access unless you sign in for cloud backup.'}
+              </div>
+            </div>
+            <div className="flex flex-wrap items-center gap-3 shrink-0 pl-6 sm:pl-0">
+              {!user && (
+                <button
+                  type="button"
+                  onClick={handleSignIn}
+                  className="font-semibold text-[#0F294A] hover:underline whitespace-nowrap"
+                >
+                  Sign In for Cloud Backup
+                </button>
+              )}
+              <button
+                type="button"
+                onClick={handleExploreDemo}
+                className="font-semibold text-emerald-800 hover:underline whitespace-nowrap"
+              >
+                Explore Demo Business
               </button>
             </div>
           </div>
@@ -1185,6 +1474,12 @@ function CashLensApp() {
                     setEditingTransaction(null);
                     setFormModalOpen(true);
                   }}
+                  onOpenAddReceivable={() =>
+                    setCreditModalState({ kind: 'receivable', initialReceivable: null })
+                  }
+                  onOpenAddPayable={() =>
+                    setCreditModalState({ kind: 'payable', initialPayable: null })
+                  }
                 />
               )}
 
@@ -1243,6 +1538,18 @@ function CashLensApp() {
                   onChangeAssumptions={setAssumptions}
                   onRecordReceivablePayment={handleRecordReceivablePayment}
                   onRecordPayablePayment={handleRecordPayablePayment}
+                  onOpenAddReceivable={() =>
+                    setCreditModalState({ kind: 'receivable', initialReceivable: null })
+                  }
+                  onOpenEditReceivable={(rec) =>
+                    setCreditModalState({ kind: 'receivable', initialReceivable: rec })
+                  }
+                  onOpenAddPayable={() =>
+                    setCreditModalState({ kind: 'payable', initialPayable: null })
+                  }
+                  onOpenEditPayable={(pay) =>
+                    setCreditModalState({ kind: 'payable', initialPayable: pay })
+                  }
                 />
               )}
 
@@ -1293,6 +1600,28 @@ function CashLensApp() {
             setEditingTransaction(null);
           }}
           onSave={handleSaveTransaction}
+          onSwitchToReceivable={() => {
+            setFormModalOpen(false);
+            setEditingTransaction(null);
+            setCreditModalState({ kind: 'receivable', initialReceivable: null });
+          }}
+        />
+      )}
+
+      {creditModalState && (
+        <CreditRecordModal
+          settings={activeSettings}
+          kind={creditModalState.kind}
+          referenceToday={
+            activeSettings.isDemo
+              ? getReferenceDate(activeTransactions)
+              : new Date().toISOString().slice(0, 10)
+          }
+          initialReceivable={creditModalState.initialReceivable}
+          initialPayable={creditModalState.initialPayable}
+          onClose={() => setCreditModalState(null)}
+          onSaveReceivable={handleSaveReceivable}
+          onSavePayable={handleSavePayable}
         />
       )}
 

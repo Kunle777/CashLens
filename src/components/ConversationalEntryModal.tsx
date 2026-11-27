@@ -22,6 +22,7 @@ import {
 import { formatCurrency } from '../lib/finance';
 import { parseApiJsonResponse, resolveApiUrl } from '../lib/apiClient';
 import { getCurrentUserIdToken } from '../lib/firebase';
+import { SETTLEMENT_PAYMENT_METHODS } from '../lib/settlement';
 import {
   BLUEPRINT_LIMITS,
   type Business,
@@ -70,13 +71,7 @@ const EXAMPLE_STATEMENTS = [
   'I expect diesel will cost around ₦150,000 next month.',
 ];
 
-const PAYMENT_METHODS: PaymentMethod[] = [
-  'Bank Transfer',
-  'POS Terminal',
-  'Cash',
-  'Cheque',
-  'Credit Invoice',
-];
+const PAYMENT_METHODS: PaymentMethod[] = SETTLEMENT_PAYMENT_METHODS;
 
 const RECORD_KIND_META: Record<
   ConversationalRecordKind,
@@ -322,6 +317,9 @@ export function ConversationalEntryModal({
         `${draft.recordKind === 'receivable' ? 'Credit sale to' : draft.recordKind === 'payable' ? 'Bill from' : draft.type === 'income' ? 'Receipt from' : 'Payment to'} ${safeCounterparty}`;
 
       if (draft.recordKind === 'transaction') {
+        const resolvedMethod: PaymentMethod = PAYMENT_METHODS.includes(draft.paymentMethod)
+          ? draft.paymentMethod
+          : 'Bank Transfer';
         const tx: Transaction = {
           id: `tx-ai-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
           businessId: settings.id,
@@ -330,7 +328,7 @@ export function ConversationalEntryModal({
           amount,
           type: draft.type,
           category: draft.category.trim().slice(0, BLUEPRINT_LIMITS.MAX_CATEGORY),
-          paymentMethod: draft.paymentMethod,
+          paymentMethod: resolvedMethod,
           account: draft.account.trim().slice(0, BLUEPRINT_LIMITS.MAX_ACCOUNT) || accounts[0],
           reference: draft.reference.trim().slice(0, BLUEPRINT_LIMITS.MAX_REFERENCE),
           counterparty: safeCounterparty,
@@ -936,7 +934,11 @@ export function ConversationalEntryModal({
                           </label>
                           <select
                             id="conv-method"
-                            value={draft.paymentMethod}
+                            value={
+                              PAYMENT_METHODS.includes(draft.paymentMethod)
+                                ? draft.paymentMethod
+                                : 'Bank Transfer'
+                            }
                             onChange={(e) =>
                               updateDraft({ paymentMethod: e.target.value as PaymentMethod })
                             }

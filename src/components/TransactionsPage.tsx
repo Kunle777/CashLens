@@ -434,7 +434,118 @@ export function TransactionsPage({
                 selectedTransaction ? 'lg:col-span-2' : 'lg:col-span-3'
               }`}
             >
-              <div className="overflow-x-auto">
+              {/* Mobile Ledger Cards (< md) */}
+              <div className="md:hidden divide-y divide-slate-100">
+                {filtered.length === 0 ? (
+                  <div className="py-12 px-4 text-center text-xs text-slate-500">
+                    No transactions match your current filters.
+                  </div>
+                ) : (
+                  filtered.map((tx) => {
+                    const isSelected = selectedTransaction?.id === tx.id;
+                    const isVoided = tx.status === 'voided' || tx.status === 'deleted';
+                    const isPending = tx.status === 'pending';
+                    const isTransfer = isBusinessInternalTransfer(tx, settings);
+                    return (
+                      <div
+                        key={tx.id}
+                        role="button"
+                        tabIndex={0}
+                        onClick={() => onSelectTransaction(tx)}
+                        onKeyDown={(e) => {
+                          if (e.key === 'Enter' || e.key === ' ') {
+                            e.preventDefault();
+                            onSelectTransaction(tx);
+                          }
+                        }}
+                        className={`p-4 space-y-2 text-xs cursor-pointer transition-colors ${
+                          isSelected ? 'bg-emerald-50/50' : 'hover:bg-slate-50'
+                        } ${isVoided ? 'opacity-65' : ''}`}
+                      >
+                        <div className="flex items-start justify-between gap-2">
+                          <div className="min-w-0">
+                            <div className="font-semibold text-[#0F1E36] truncate">
+                              {tx.counterparty}
+                              {isVoided && (
+                                <span className="text-red-700 font-semibold ml-1.5">· Voided</span>
+                              )}
+                              {isPending && !isVoided && (
+                                <span className="text-amber-700 font-semibold ml-1.5">
+                                  · Pending
+                                </span>
+                              )}
+                              {isTransfer && !isVoided && (
+                                <span className="text-slate-500 font-normal ml-1.5">
+                                  · Transfer
+                                </span>
+                              )}
+                            </div>
+                            <div className="text-[11px] text-slate-500 truncate mt-0.5">
+                              {formatDisplayDate(tx.date)} · {tx.category}
+                            </div>
+                          </div>
+                          <div
+                            className={`font-bold font-mono tabular-nums whitespace-nowrap shrink-0 ${
+                              isVoided
+                                ? 'line-through text-slate-400'
+                                : isTransfer
+                                  ? 'text-slate-500'
+                                  : tx.type === 'income'
+                                    ? 'text-emerald-700'
+                                    : 'text-[#0F1E36]'
+                            }`}
+                          >
+                            {isTransfer ? '' : tx.type === 'income' ? '+' : '-'}
+                            {formatCurrency(tx.amount, settings.currency)}
+                          </div>
+                        </div>
+
+                        {tx.description && (
+                          <p className="text-[11px] text-slate-600 line-clamp-2">
+                            {tx.reference ? `${tx.reference} · ` : ''}
+                            {tx.description}
+                          </p>
+                        )}
+
+                        <div
+                          className="flex items-center justify-between pt-1 text-[11px] text-slate-500"
+                          onClick={(e) => e.stopPropagation()}
+                        >
+                          <span className="truncate">{tx.account}</span>
+                          <div className="inline-flex items-center gap-2 shrink-0">
+                            <button
+                              type="button"
+                              onClick={() => onSelectTransaction(tx)}
+                              className="font-semibold text-emerald-700 hover:underline px-1"
+                            >
+                              Details
+                            </button>
+                            <button
+                              type="button"
+                              aria-label={`Edit ${tx.counterparty}`}
+                              onClick={() => onOpenEditModal(tx)}
+                              className="p-1.5 text-slate-500 hover:text-[#0F1E36] rounded hover:bg-slate-200/60"
+                            >
+                              <Pencil className="w-3.5 h-3.5" />
+                            </button>
+                            <button
+                              type="button"
+                              aria-label={`Delete ${tx.counterparty}`}
+                              onClick={() => setConfirmDeleteId(tx.id)}
+                              className="p-1.5 text-slate-500 hover:text-red-700 rounded hover:bg-red-50"
+                            >
+                              <Trash2 className="w-3.5 h-3.5" />
+                            </button>
+                          </div>
+                        </div>
+                      </div>
+                    );
+                  })
+                )}
+              </div>
+
+              {/* Desktop Ledger Table (md+) */}
+              <div className="hidden md:block overflow-x-auto">
                 <table className="w-full text-left border-collapse">
                   <thead>
                     <tr className="border-b border-slate-200/80 bg-[#F7F8F6] text-[11px] font-semibold uppercase tracking-wide text-slate-500">
@@ -547,9 +658,9 @@ export function TransactionsPage({
               </div>
             </div>
 
-            {/* Transaction Details Side Panel */}
+            {/* Desktop Transaction Details Side Panel (lg+) */}
             {selectedTransaction && (
-              <div className="bg-white border border-slate-200/90 shadow-[0_1px_2px_rgba(15,23,42,0.03)] rounded-xl p-5 space-y-4">
+              <div className="hidden lg:block bg-white border border-slate-200/90 shadow-[0_1px_2px_rgba(15,23,42,0.03)] rounded-xl p-5 space-y-4">
                 <div className="flex items-start justify-between gap-2 pb-3 border-b border-slate-100">
                   <div>
                     <div className="text-[11px] font-medium text-slate-500 uppercase tracking-wide">
@@ -692,6 +803,126 @@ export function TransactionsPage({
               </div>
             )}
           </div>
+
+          {/* Mobile & Tablet Transaction Details Bottom Sheet / Drawer (< lg) */}
+          {selectedTransaction && (
+            <div
+              className="lg:hidden fixed inset-0 z-40 flex items-end sm:items-center justify-center bg-slate-900/50 backdrop-blur-[1px] sm:p-4"
+              role="dialog"
+              aria-modal="true"
+              aria-label={`Transaction details for ${selectedTransaction.counterparty}`}
+              onClick={() => onSelectTransaction(null)}
+            >
+              <div
+                className="bg-white border-t sm:border border-slate-200 rounded-t-2xl sm:rounded-xl w-full sm:max-w-md max-h-[88vh] overflow-y-auto p-5 space-y-4 shadow-2xl"
+                onClick={(e) => e.stopPropagation()}
+              >
+                <div className="flex items-start justify-between gap-2 pb-3 border-b border-slate-100">
+                  <div>
+                    <div className="text-[11px] font-medium text-slate-500 uppercase tracking-wide">
+                      {selectedTransaction.type === 'income' ? 'Income Record' : 'Expense Record'} ·{' '}
+                      {selectedTransaction.status}
+                    </div>
+                    <h2 className="text-base font-semibold text-[#0F1E36] mt-0.5">
+                      {selectedTransaction.counterparty}
+                    </h2>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => onSelectTransaction(null)}
+                    aria-label="Close mobile transaction details"
+                    className="p-1.5 text-slate-400 hover:text-slate-700 rounded-md"
+                  >
+                    <X className="w-5 h-5" />
+                  </button>
+                </div>
+
+                <div
+                  className={`text-2xl font-bold font-mono tabular-nums ${
+                    selectedTransaction.type === 'income' ? 'text-emerald-700' : 'text-[#0F1E36]'
+                  }`}
+                >
+                  {selectedTransaction.type === 'income' ? '+' : '-'}
+                  {formatCurrency(selectedTransaction.amount, settings.currency)}
+                </div>
+
+                <dl className="space-y-2.5 text-xs pt-3 border-t border-slate-100">
+                  <div className="flex justify-between gap-2">
+                    <dt className="text-slate-500">Date</dt>
+                    <dd className="font-medium text-[#0F1E36] tabular-nums">
+                      {formatDisplayDate(selectedTransaction.date)}
+                    </dd>
+                  </div>
+                  <div className="flex justify-between gap-2">
+                    <dt className="text-slate-500">Business Account</dt>
+                    <dd className="font-medium text-[#0F1E36]">{selectedTransaction.account}</dd>
+                  </div>
+                  <div className="flex justify-between gap-2">
+                    <dt className="text-slate-500">Category</dt>
+                    <dd className="font-medium text-[#0F1E36]">{selectedTransaction.category}</dd>
+                  </div>
+                  <div className="flex justify-between gap-2">
+                    <dt className="text-slate-500">Payment Method</dt>
+                    <dd className="font-medium text-[#0F1E36]">
+                      {selectedTransaction.paymentMethod}
+                    </dd>
+                  </div>
+                  <div className="flex justify-between gap-2">
+                    <dt className="text-slate-500">Reference</dt>
+                    <dd className="font-mono text-[#0F1E36]">
+                      {selectedTransaction.reference || '—'}
+                    </dd>
+                  </div>
+                  <div className="pt-2.5 border-t border-slate-100">
+                    <dt className="text-slate-500 mb-1">Description</dt>
+                    <dd className="text-slate-700 leading-relaxed">
+                      {selectedTransaction.description || 'No description provided.'}
+                    </dd>
+                  </div>
+                  {selectedTransaction.notes && (
+                    <div>
+                      <dt className="text-slate-500 mb-1">Notes</dt>
+                      <dd className="text-slate-700 leading-relaxed">
+                        {selectedTransaction.notes}
+                      </dd>
+                    </div>
+                  )}
+                </dl>
+
+                <div className="pt-3 border-t border-slate-100 space-y-2">
+                  <button
+                    type="button"
+                    onClick={() => onToggleVoidTransaction(selectedTransaction)}
+                    className="w-full flex items-center justify-center gap-1.5 px-3 py-2.5 text-xs font-medium text-slate-700 bg-[#F7F8F6] hover:bg-slate-100 border border-slate-200 rounded-lg"
+                  >
+                    <Ban className="w-3.5 h-3.5" />
+                    <span>
+                      {selectedTransaction.status === 'voided'
+                        ? 'Restore Entry to Valid'
+                        : 'Void Transaction'}
+                    </span>
+                  </button>
+
+                  <div className="grid grid-cols-2 gap-2">
+                    <button
+                      type="button"
+                      onClick={() => onOpenEditModal(selectedTransaction)}
+                      className="px-3 py-2.5 text-xs font-medium text-slate-700 bg-white border border-slate-200 rounded-lg hover:bg-slate-50"
+                    >
+                      Edit Entry
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setConfirmDeleteId(selectedTransaction.id)}
+                      className="px-3 py-2.5 text-xs font-medium text-red-700 bg-white border border-red-200 rounded-lg hover:bg-red-50"
+                    >
+                      Delete
+                    </button>
+                  </div>
+                </div>
+              </div>
+            </div>
+          )}
 
           {/* Delete Confirmation Dialog */}
           {confirmDeleteId && (

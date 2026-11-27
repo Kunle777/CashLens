@@ -209,25 +209,25 @@ export async function parseSpreadsheetContent(params: {
     const uint8 = rawBuffer instanceof Uint8Array ? rawBuffer : new Uint8Array(rawBuffer);
     const fileHash = await computeFileFingerprint(uint8);
 
-    const workbook = XLSX.read(uint8, { type: 'array', cellDates: true });
+    const workbook = XLSX.read(uint8, { type: 'array', cellNF: true, cellDates: false });
     const firstSheetName = workbook.SheetNames[0];
     if (!firstSheetName) {
       throw new Error('The Excel workbook contains no readable sheets.');
     }
     const worksheet = workbook.Sheets[firstSheetName];
-    const jsonRows = XLSX.utils.sheet_to_json<Record<string, unknown>>(worksheet, {
-      defval: '',
-      raw: true,
-    });
-    if (jsonRows.length === 0) {
+    const ref = worksheet['!ref'];
+    if (!ref) {
       throw new Error('The first worksheet is empty.');
     }
-
+    const range = XLSX.utils.decode_range(ref);
+    const headerCols: Array<{ col: number; header: string }> = [];
     const headerSet = new Set<string>();
-    for (const r of jsonRows) {
-      for (const k of Object.keys(r)) {
-        const trimmed = k.trim();
-        if (isSafeHeader(trimmed)) headerSet.add(trimmed);
+    for (let c = range.s.c; c <= range.e.c; c += 1) {
+      const headerCell = worksheet[XLSX.utils.encode_cell({ r: range.s.r, c })];
+      const rawHeader = headerCell ? String(headerCell.v ?? headerCell.w ?? '').trim() : '';
+      if (isSafeHeader(rawHeader)) {
+        headerCols.push({ col: c, header: rawHeader });
+        headerSet.add(rawHeader);
       }
     }
     const headers = Array.from(headerSet);
@@ -235,52 +235,59 @@ export async function parseSpreadsheetContent(params: {
       throw new Error('No readable column headers were found in the Excel worksheet.');
     }
 
-    const nonEmptyRows = jsonRows.filter((row) =>
-      headers.some((h) => {
-        const val = Object.prototype.hasOwnProperty.call(row, h) ? row[h] : '';
-        return val !== null && val !== undefined && String(val).trim() !== '';
-      })
-    );
-    if (nonEmptyRows.length === 0) {
-      throw new Error('No transaction rows were found in the Excel worksheet.');
-    }
-    if (nonEmptyRows.length > MAX_IMPORT_ROWS) {
-      throw new Error(
-        `This worksheet has ${nonEmptyRows.length} rows, exceeding the ${MAX_IMPORT_ROWS}-row single-import cap. Please split it into smaller batches so no records are dropped.`
-      );
-    }
+    const ssf = XLSX.SSF ?? (XLSX as unknown as { default?: typeof XLSX }).default?.SSF;
 
-    const formatExcelCell = (val: unknown, header: string): string => {
-      if (val === null || val === undefined) return '';
-      if (val instanceof Date && !Number.isNaN(val.getTime())) {
-        const y = val.getUTCFullYear();
-        const m = String(val.getUTCMonth() + 1).padStart(2, '0');
-        const d = String(val.getUTCDate()).padStart(2, '0');
+    const formatExcelCell = (cell: XLSX.CellObject | undefined, header: string): string => {
+      if (!cell || cell.v === null || cell.v === undefined) return '';
+      if (cell.t === 'e') return String(cell.w ?? '').trim();
+      if (cell.t === 'd' && cell.v instanceof Date && !Number.isNaN(cell.v.getTime())) {
+        const y = cell.v.getUTCFullYear();
+        const m = String(cell.v.getUTCMonth() + 1).padStart(2, '0');
+        const d = String(cell.v.getUTCDate()).padStart(2, '0');
         return `${y}-${m}-${d}`;
       }
-      if (
-        typeof val === 'number' &&
-        Number.isFinite(val) &&
-        val >= 30000 &&
-        val <= 80000 &&
-        /\b(date|dt|posted|value)\b/i.test(header)
-      ) {
-        const dt = new Date(Date.UTC(1899, 11, 30) + Math.floor(val) * 86400000);
-        if (!Number.isNaN(dt.getTime())) {
-          return dt.toISOString().slice(0, 10);
+      if (cell.t === 'n' && typeof cell.v === 'number' && Number.isFinite(cell.v)) {
+        const fmt = typeof cell.z === 'string' ? cell.z : '';
+        const isFormattedDate = fmt && ssf?.is_date ? ssf.is_date(fmt) : false;
+        const isDateHeaderSerial =
+          cell.v >= 30000 && cell.v <= 80000 && /\b(date|dt|posted|value)\b/i.test(header);
+        if (isFormattedDate || isDateHeaderSerial) {
+          const dc = ssf?.parse_date_code ? ssf.parse_date_code(cell.v) : null;
+          if (dc && dc.y >= 1900 && dc.m >= 1 && dc.m <= 12 && dc.d >= 1 && dc.d <= 31) {
+            return `${String(dc.y).padStart(4, '0')}-${String(dc.m).padStart(2, '0')}-${String(dc.d).padStart(2, '0')}`;
+          }
+          const dt = new Date(Date.UTC(1899, 11, 30) + Math.floor(cell.v) * 86400000);
+          if (!Number.isNaN(dt.getTime())) {
+            return dt.toISOString().slice(0, 10);
+          }
         }
       }
-      return String(val).trim();
+      return String(cell.v).trim();
     };
 
-    const rows = nonEmptyRows.map((row) => {
+    const rows: Record<string, string>[] = [];
+    for (let r = range.s.r + 1; r <= range.e.r; r += 1) {
       const normalized: Record<string, string> = {};
-      for (const h of headers) {
-        const val = Object.prototype.hasOwnProperty.call(row, h) ? row[h] : '';
-        normalized[h] = formatExcelCell(val, h);
+      let hasValue = false;
+      for (const { col, header } of headerCols) {
+        const cell = worksheet[XLSX.utils.encode_cell({ r, c: col })];
+        const formatted = formatExcelCell(cell, header);
+        normalized[header] = formatted;
+        if (formatted !== '') hasValue = true;
       }
-      return normalized;
-    });
+      if (hasValue) {
+        rows.push(normalized);
+      }
+    }
+
+    if (rows.length === 0) {
+      throw new Error('No transaction rows were found in the Excel worksheet.');
+    }
+    if (rows.length > MAX_IMPORT_ROWS) {
+      throw new Error(
+        `This worksheet has ${rows.length} rows, exceeding the ${MAX_IMPORT_ROWS}-row single-import cap. Please split it into smaller batches so no records are dropped.`
+      );
+    }
 
     return {
       fileName,
@@ -722,6 +729,10 @@ export function mapRowsToCandidates(
       } else {
         type = 'expense';
         amount = debitMag;
+        if (parsedDebit !== null && parsedDebit < 0) {
+          directionAmbiguity =
+            'Debit column used a negative value; confirm this is an expense outflow rather than a refund/reversal.';
+        }
       }
     } else if (mapping.amount) {
       const parsedSingle = parseSignedAmountMajor(rawAmount);
@@ -1012,21 +1023,26 @@ export function exportTransactionsToCsv(
     .map((c) => c.tx)
     .sort((a, b) => b.date.localeCompare(a.date));
 
+  const sanitizeCsvCell = (val: string): string => {
+    const str = String(val ?? '');
+    return /^[=+\-@\t\r]/.test(str) ? `'${str}` : str;
+  };
+
   const rows = filtered.map((t) => ({
     Date: t.date,
     Type: t.type,
     Status: t.status,
     Amount: t.amount,
     Currency: settings.currency,
-    Category: t.category,
-    Account: t.account,
-    Counterparty: t.counterparty,
+    Category: sanitizeCsvCell(t.category),
+    Account: sanitizeCsvCell(t.account),
+    Counterparty: sanitizeCsvCell(t.counterparty),
     'Payment Method': t.paymentMethod,
-    Reference: t.reference,
-    'Original Import Ref': t.originalReference || '',
-    'Import Source File': t.importFileName || '',
-    Description: t.description,
-    Notes: t.notes,
+    Reference: sanitizeCsvCell(t.reference),
+    'Original Import Ref': sanitizeCsvCell(t.originalReference || ''),
+    'Import Source File': sanitizeCsvCell(t.importFileName || ''),
+    Description: sanitizeCsvCell(t.description),
+    Notes: sanitizeCsvCell(t.notes),
   }));
 
   const csv = Papa.unparse(rows);

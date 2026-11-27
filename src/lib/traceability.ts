@@ -84,6 +84,42 @@ export function decodeTraceabilityNotes(rawNotes: string): {
   return out;
 }
 
+const ISSUE_TAG_REGEX = /\s*\[ISS\|(\d{4}-\d{2}-\d{2})\]$/;
+
+/**
+ * Encodes an invoice/bill issueDate cleanly inside the 300-char Firestore `notes` field
+ * so Firestore rules remain intact while preserving issueDate across cloud refreshes.
+ */
+export function encodeInvoiceIssueDateNotes(
+  notes: string | undefined,
+  issueDate: string | undefined
+): string {
+  const cleanBase = (notes || '').replace(ISSUE_TAG_REGEX, '').trim();
+  const dateTrimmed = (issueDate || '').trim();
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(dateTrimmed)) {
+    return cleanBase.slice(0, BLUEPRINT_LIMITS.MAX_NOTES);
+  }
+  const tag = `[ISS|${dateTrimmed}]`;
+  const avail = Math.max(0, BLUEPRINT_LIMITS.MAX_NOTES - tag.length - (cleanBase ? 1 : 0));
+  const clipped = cleanBase.slice(0, avail).trim();
+  return clipped ? `${clipped} ${tag}` : tag;
+}
+
+export function decodeInvoiceIssueDateNotes(rawNotes: string | undefined): {
+  cleanNotes: string;
+  issueDate?: string;
+} {
+  const input = (rawNotes || '').trim();
+  const match = input.match(ISSUE_TAG_REGEX);
+  if (!match) {
+    return { cleanNotes: input };
+  }
+  return {
+    cleanNotes: input.slice(0, match.index).trim(),
+    issueDate: match[1],
+  };
+}
+
 const IMPORT_HISTORY_KEY_PREFIX = 'cashlens_imported_files_v1_';
 const RECONCILIATION_KEY_PREFIX = 'cashlens_reconciliations_v1_';
 

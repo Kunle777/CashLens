@@ -2,6 +2,7 @@ import { useState, useRef, useEffect } from 'react';
 import { Bell, Calendar, ChevronDown, LogIn, LogOut, Menu, User as UserIcon } from 'lucide-react';
 import type { User } from 'firebase/auth';
 import { BUSINESS_TYPE_TEMPLATES, REPORTING_PERIOD_OPTIONS } from '../data/businessTemplates';
+import { isLocalPreviewBusinessId } from '../data/demoBusiness';
 import type {
   BusinessSettings,
   FinancialAlert,
@@ -11,6 +12,7 @@ import type {
 
 interface TopBarProps {
   settings: BusinessSettings;
+  workspaceMode?: 'demo' | 'cloud' | 'local_blank';
   period: ReportingPeriod;
   onChangePeriod: (period: ReportingPeriod) => void;
   alerts: FinancialAlert[];
@@ -25,6 +27,7 @@ interface TopBarProps {
 
 export function TopBar({
   settings,
+  workspaceMode,
   period,
   onChangePeriod,
   alerts,
@@ -77,14 +80,28 @@ export function TopBar({
             <span className="truncate">{businessTypeLabel}</span>
             <span aria-hidden="true">·</span>
             <span>{settings.currency}</span>
-            {settings.isDemo && (
+            {settings.isDemo || workspaceMode === 'demo' ? (
               <>
                 <span aria-hidden="true">·</span>
                 <span className="text-amber-700 font-medium whitespace-nowrap">
-                  Fictional Demo Data
+                  Demo Data (Fictional)
                 </span>
               </>
-            )}
+            ) : workspaceMode === 'local_blank' || isLocalPreviewBusinessId(settings.id) ? (
+              <>
+                <span aria-hidden="true">·</span>
+                <span className="text-amber-800 font-medium whitespace-nowrap">
+                  Local Browser Only (Not Backed Up)
+                </span>
+              </>
+            ) : settings.id ? (
+              <>
+                <span aria-hidden="true">·</span>
+                <span className="text-emerald-700 font-medium whitespace-nowrap">
+                  Cloud Backed Up
+                </span>
+              </>
+            ) : null}
           </div>
         </div>
       </div>
@@ -131,7 +148,7 @@ export function TopBar({
           </button>
 
           {notifOpen && (
-            <div className="absolute right-0 mt-2 w-80 sm:w-96 bg-white border border-slate-200 rounded-xl shadow-lg p-3.5 z-30">
+            <div className="absolute right-0 mt-2 w-[calc(100vw-2rem)] sm:w-96 bg-white border border-slate-200 rounded-xl shadow-lg p-3.5 z-30">
               <div className="flex items-center justify-between pb-2.5 mb-2 border-b border-slate-100">
                 <span className="text-xs font-semibold text-[#0F1E36]">
                   Financial Alerts ({alerts.length})

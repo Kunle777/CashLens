@@ -12,19 +12,19 @@ import {
   isGeminiApiKeyConfigured,
 } from '../geminiClient';
 
-test('getGeminiConfig defaults to gemini-2.5-flash-lite with gemini-3.5-flash-lite fallback and respects overrides', () => {
+test('getGeminiConfig defaults to gemini-4-hydrogen with gemini-3.1-flash-lite fallback and respects overrides', () => {
   const defaults = getGeminiConfig({});
   assert.equal(defaults.defaultModel, DEFAULT_GEMINI_MODEL);
-  assert.equal(defaults.defaultModel, 'gemini-2.5-flash-lite');
+  assert.equal(defaults.defaultModel, 'gemini-4-hydrogen');
   assert.equal(defaults.fallbackModel, DEFAULT_FALLBACK_MODEL);
-  assert.equal(defaults.fallbackModel, 'gemini-3.5-flash-lite');
+  assert.equal(defaults.fallbackModel, 'gemini-3.1-flash-lite');
 
   const overridden = getGeminiConfig({
-    GEMINI_MODEL: 'gemini-2.5-flash-lite',
+    GEMINI_MODEL: 'gemini-4-hydrogen',
     GEMINI_FALLBACK_MODEL: 'gemini-3.1-flash-lite',
     GEMINI_MAX_RETRIES: '3',
   });
-  assert.equal(overridden.defaultModel, 'gemini-2.5-flash-lite');
+  assert.equal(overridden.defaultModel, 'gemini-4-hydrogen');
   assert.equal(overridden.fallbackModel, 'gemini-3.1-flash-lite');
   assert.equal(overridden.maxRetries, 3);
 
@@ -36,15 +36,15 @@ test('getGeminiConfig defaults to gemini-2.5-flash-lite with gemini-3.5-flash-li
   assert.equal(sanitized.fallbackModel, DEFAULT_FALLBACK_MODEL);
 
   const legacyEnvOverridden = getGeminiConfig({
-    GEMINI_MODEL: 'gemini-4-hydrogen',
-    GEMINI_FALLBACK_MODEL: 'gemini-4-argon',
+    GEMINI_MODEL: 'gemini-2.5-flash-lite',
+    GEMINI_FALLBACK_MODEL: 'gemini-3.5-flash-lite',
   });
-  assert.equal(legacyEnvOverridden.defaultModel, 'gemini-2.5-flash-lite');
-  assert.equal(legacyEnvOverridden.fallbackModel, 'gemini-3.5-flash-lite');
+  assert.equal(legacyEnvOverridden.defaultModel, 'gemini-4-hydrogen');
+  assert.equal(legacyEnvOverridden.fallbackModel, 'gemini-3.1-flash-lite');
 
   const explicitEnvOverride = getGeminiConfig({
     CASHLENS_GEMINI_MODEL: 'gemini-3.1-flash-lite',
-    GEMINI_MODEL: 'gemini-4-hydrogen',
+    GEMINI_MODEL: 'gemini-2.5-flash-lite',
   });
   assert.equal(explicitEnvOverride.defaultModel, 'gemini-3.1-flash-lite');
 
@@ -168,7 +168,7 @@ test('executeWithRetry retries transient 429/503 with bounded attempts and stops
   assert.equal(authAttempts, 1);
 });
 
-test('executeGeminiWithFallback falls back from gemini-2.5-flash-lite to gemini-3.5-flash-lite, logs activation, and blocks auth fallback', async () => {
+test('executeGeminiWithFallback falls back from gemini-4-hydrogen to gemini-3.1-flash-lite, logs activation, and blocks auth fallback', async () => {
   const calledModels: string[] = [];
   const logs: Array<{ level: string; message: string }> = [];
   const logger = {
@@ -181,7 +181,7 @@ test('executeGeminiWithFallback falls back from gemini-2.5-flash-lite to gemini-
   const fallbackRes = await executeGeminiWithFallback(
     async (model) => {
       calledModels.push(model);
-      if (model === 'gemini-2.5-flash-lite') {
+      if (model === 'gemini-4-hydrogen') {
         throw new Error('503 UNAVAILABLE: Model temporarily busy');
       }
       return `ok-from-${model}`;
@@ -191,13 +191,13 @@ test('executeGeminiWithFallback falls back from gemini-2.5-flash-lite to gemini-
   );
 
   assert.deepEqual(calledModels, [
-    'gemini-2.5-flash-lite',
-    'gemini-2.5-flash-lite',
-    'gemini-3.5-flash-lite',
+    'gemini-4-hydrogen',
+    'gemini-4-hydrogen',
+    'gemini-3.1-flash-lite',
   ]);
-  assert.equal(fallbackRes.modelUsed, 'gemini-3.5-flash-lite');
+  assert.equal(fallbackRes.modelUsed, 'gemini-3.1-flash-lite');
   assert.equal(fallbackRes.usedFallback, true);
-  assert.equal(fallbackRes.result, 'ok-from-gemini-3.5-flash-lite');
+  assert.equal(fallbackRes.result, 'ok-from-gemini-3.1-flash-lite');
   assert.ok(logs.some((l) => l.level === 'warn' && l.message.includes('Fallback activated (analyst)')));
   assert.ok(logs.some((l) => l.level === 'info' && l.message.includes('Fallback succeeded (analyst)')));
 
@@ -218,14 +218,14 @@ test('executeGeminiWithFallback falls back from gemini-2.5-flash-lite to gemini-
       err.name === 'GeminiExecutionError' &&
       err.message.includes('authentication failed')
   );
-  assert.deepEqual(authModels, ['gemini-2.5-flash-lite']);
+  assert.deepEqual(authModels, ['gemini-4-hydrogen']);
 
   // If primary fails with 503 and fallback returns 404 NOT_FOUND, preserve primary 503 error
   await assert.rejects(
     () =>
       executeGeminiWithFallback(
         async (model) => {
-          if (model === 'gemini-2.5-flash-lite') {
+          if (model === 'gemini-4-hydrogen') {
             throw new Error('503 UNAVAILABLE: experiencing high demand');
           }
           throw new Error('404 NOT_FOUND: model not available');
@@ -243,7 +243,7 @@ test('real Google 429 free_tier_requests error containing billing boilerplate tr
   const realGoogle429 = {
     status: 429,
     message:
-      'You exceeded your current quota, please check your plan and billing details. Quota exceeded for metric: generativelanguage.googleapis.com/generate_content_free_tier_requests, limit: 20, model: gemini-2.5-flash-lite',
+      'You exceeded your current quota, please check your plan and billing details. Quota exceeded for metric: generativelanguage.googleapis.com/generate_content_free_tier_requests, limit: 20, model: gemini-4-hydrogen',
   };
   const classified = classifyGeminiError(realGoogle429);
   assert.equal(classified.category, 'daily_quota');
@@ -255,15 +255,15 @@ test('real Google 429 free_tier_requests error containing billing boilerplate tr
   const res = await executeGeminiWithFallback(
     async (model) => {
       called.push(model);
-      if (model === 'gemini-2.5-flash-lite') throw realGoogle429;
+      if (model === 'gemini-4-hydrogen') throw realGoogle429;
       return 'OK-fallback';
     },
     getGeminiConfig({}),
     { sleepFn: async () => {}, logger: { info: () => {}, warn: () => {}, error: () => {} } }
   );
-  assert.deepEqual(called, ['gemini-2.5-flash-lite', 'gemini-3.5-flash-lite']);
+  assert.deepEqual(called, ['gemini-4-hydrogen', 'gemini-3.1-flash-lite']);
   assert.equal(res.usedFallback, true);
-  assert.equal(res.modelUsed, 'gemini-3.5-flash-lite');
+  assert.equal(res.modelUsed, 'gemini-3.1-flash-lite');
   assert.equal(res.result, 'OK-fallback');
 
   // When both primary and fallback exhaust daily quota, stop after 1 call each (never retry indefinitely)
@@ -281,5 +281,5 @@ test('real Google 429 free_tier_requests error containing billing boilerplate tr
     (err: unknown) =>
       err instanceof GeminiExecutionError && err.effectiveClassified.status === 429
   );
-  assert.deepEqual(bothQuotaCalls, ['gemini-2.5-flash-lite', 'gemini-3.5-flash-lite']);
+  assert.deepEqual(bothQuotaCalls, ['gemini-4-hydrogen', 'gemini-3.1-flash-lite']);
 });
