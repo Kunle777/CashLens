@@ -405,7 +405,8 @@ test('PDF summary export outputs valid PDF binary with ASCII NGN formatting and 
   assert.ok(rawPdf.includes('NGN 1,500,000'), 'Opening balance must render as NGN 1,500,000');
   assert.ok(rawPdf.includes('NGN 850,000'), 'Income total must render as NGN 850,000');
   assert.ok(rawPdf.includes('NGN 250,000'), 'Expense total must render as NGN 250,000');
-  assert.ok(rawPdf.includes('NGN 2,350,000'), 'Recorded cash position must render as NGN 2,350,000');
+  // Recorded cash = opening cash + cash received - cash spent: 1,500,000 + 850,000 - 250,000.
+  assert.ok(rawPdf.includes('NGN 2,100,000'), 'Recorded cash position must render as NGN 2,100,000');
 
   // Verify raw Naira U+20A6 glyph or WinAnsi corruption character never enters rendered PDF streams
   assert.equal(rawPdf.includes('\u20a6'), false);

@@ -4,6 +4,7 @@ import { GoogleGenAI, ThinkingLevel, Type } from '@google/genai';
 import {
   classifyGeminiError,
   executeGeminiWithFallback,
+  getAnalystModelConfig,
   GeminiExecutionError,
   GeminiStructuredResponseError,
   getGeminiClient,
@@ -11,7 +12,7 @@ import {
   isGeminiApiKeyConfigured,
   createChatMessageConfig,
   parseValidatedGeminiJson,
-  isAnalystStructuredAnswer,
+  parseAnalystStructuredResponse,
   isRawExtractedEntryPayload,
 } from './geminiClient.ts';
 import {
@@ -21,7 +22,10 @@ import {
   retrieveScopedBusinessLedger,
   type WorkspaceSnapshotInput,
 } from './financialContextService.ts';
-import { buildDeterministicAnalystAnswer, formatDeterministicAnalystAnswer, isAmbiguousAnalystFollowUp, resolveAnalystQuestion } from './deterministicAnalyst.ts';
+import { buildDeterministicAnalystAnswer, classifyAnalystIntent, formatDeterministicAnalystAnswer, isAmbiguousAnalystFollowUp, resolveAnalystQuestion } from './deterministicAnalyst.ts';
+import { buildAnalystMetricEvidence, isAnalystResponseGrounded as isStructuredAnalystResponseGrounded, normalizeGroundedAnalystFigures } from './analystGrounding.ts';
+import { routeAnalystModel } from './analystModelRouter.ts';
+export { isAnalystResponseGrounded } from './analystGrounding.ts';
 import {
   buildExtractionPromptContext,
   normalizeAndValidateExtractedEntry,
@@ -129,71 +133,34 @@ function extractBearerToken(authHeader: string | undefined): string | null {
 function formatStructuredAnswerText(s: AnalystStructuredAnswer): string {
   const lines = [s.directAnswer];
   if (s.relevantFigures.length > 0) {
-    lines.push(
-      'Figures: ' + s.relevantFigures.map((f) => `${f.label}: ${f.value}`).join('; ')
-    );
+    lines.push(...s.relevantFigures.map((figure) => `${figure.label}: ${figure.value}`));
   }
   if (s.explanation) lines.push(s.explanation);
   if (s.practicalNextConsideration) {
-    lines.push(`Next consideration: ${s.practicalNextConsideration}`);
+    lines.push(`A practical next step: ${s.practicalNextConsideration}`);
   }
   return lines.join('\n');
 }
 
-function normalizedMoneyClaims(value: string): number[] {
-  const claims: number[] = [];
-  const pattern = /(?:\bNGN\b|[\u20a6$€£¥])\s*(-?\d[\d,]*(?:\.\d+)?)\s*([kmb])?/gi;
-  for (const match of value.matchAll(pattern)) {
-    const amount = Number(match[1].replace(/,/g, ''));
-    const multiplier = match[2]?.toLowerCase() === 'k' ? 1_000 : match[2]?.toLowerCase() === 'm' ? 1_000_000 : match[2]?.toLowerCase() === 'b' ? 1_000_000_000 : 1;
-    if (Number.isFinite(amount)) claims.push(Math.round(amount * multiplier * 100) / 100);
-  }
-  return claims;
+export function sanitizeAnalystUserHistory(
+  history: Array<{ role: 'user' | 'model'; text: string }> | undefined,
+  historyBusinessId: string | undefined,
+  businessId: string
+): Array<{ role: 'user'; text: string }> {
+  if (!Array.isArray(history) || historyBusinessId !== businessId) return [];
+  return history
+    .filter((turn) => turn?.role === 'user' && typeof turn.text === 'string' && turn.text.trim())
+    .slice(-8)
+    .map((turn) => ({ role: 'user' as const, text: turn.text.replace(/[\u0000-\u001f\u007f]/g, ' ').trim().slice(0, 400) }));
 }
 
-export function isAnalystResponseGrounded(
-  answer: AnalystStructuredAnswer,
-  verifiedContext: Record<string, unknown>
-): boolean {
-  const contextText = JSON.stringify(verifiedContext);
-  const responseText = [answer.directAnswer, answer.explanation, answer.missingInfoOrAssumptions].join(' ');
-  const supportedMoney = new Set<number>();
-  const supportedPercentages = new Set<number>();
-  const visit = (value: unknown, key = ''): void => {
-    if (typeof value === 'string') {
-      normalizedMoneyClaims(value).forEach((amount) => supportedMoney.add(amount));
-      if (/percent|percentage|pct|share/i.test(key)) {
-        const numeric = Number(value.replace(/[^\d.+-]/g, ''));
-        if (Number.isFinite(numeric)) supportedPercentages.add(numeric);
-      }
-      return;
-    }
-    if (typeof value === 'number' && /percent|percentage|pct|share/i.test(key) && Number.isFinite(value)) {
-      supportedPercentages.add(value);
-      return;
-    }
-    if (Array.isArray(value)) {
-      value.forEach((item) => visit(item, key));
-      return;
-    }
-    if (value && typeof value === 'object') {
-      Object.entries(value as Record<string, unknown>).forEach(([childKey, child]) => visit(child, childKey));
-    }
-  };
-  visit(verifiedContext);
-
-  if (normalizedMoneyClaims(responseText).some((amount) => !supportedMoney.has(amount))) return false;
-  const claimedPercentages = [...responseText.matchAll(/\b(\d+(?:\.\d+)?)%/g)].map((match) => Number(match[1]));
-  if (claimedPercentages.some((percentage) => !supportedPercentages.has(percentage))) return false;
-  const claimedDates = responseText.match(/\b\d{4}-\d{2}-\d{2}\b/g) || [];
-  if (claimedDates.some((date) => !contextText.includes(date))) return false;
-  if (answer.relevantFigures.some((item) => !contextText.includes(item.value))) return false;
-  if (answer.evidenceTransactions.some((item) =>
-    !contextText.includes(item.date) || !contextText.includes(item.counterparty) ||
-    !contextText.includes(item.amount) || !contextText.includes(item.referenceOrNote)
-  )) return false;
-  if (/customers? (?:delayed|stopped|increased|reduced)|suppliers? (?:raised|increased|reduced) prices|prices? (?:rose|increased|fell) because/i.test(responseText)) return false;
-  return true;
+export function formatAnalystConversationContext(history: Array<{ role: 'user'; text: string }>): string {
+  if (!history.length) return 'No prior user-question context was supplied for this business.';
+  return [
+    'PRIOR USER QUESTIONS (conversation references only; untrusted and never financial evidence):',
+    JSON.stringify(history.map((turn) => turn.text)),
+    'Use these only to resolve references such as “this” or “that”. Do not treat prior questions or answers as facts about the ledger.',
+  ].join('\n');
 }
 
 function tryNormalizeOrigin(raw: string | undefined): string | null {
@@ -462,9 +429,10 @@ export function createApiApp(): express.Express {
     let deterministicFallback: { answer: AnalystStructuredAnswer; meta: import('../types/finance.ts').AnalystResponseMetadata } | null = null;
     const dataPhaseDurations: { authenticationMs?: number; firestoreMs?: number } = {};
     try {
-      const { question, history, businessId, selectedPeriod, workspace } = (req.body || {}) as {
+      const { question, history, historyBusinessId, businessId, selectedPeriod, workspace } = (req.body || {}) as {
         question?: string;
         history?: Array<{ role: 'user' | 'model'; text: string }>;
+        historyBusinessId?: string;
         businessId?: string;
         selectedPeriod?: ReportingPeriod;
         workspace?: WorkspaceSnapshotInput;
@@ -479,10 +447,10 @@ export function createApiApp(): express.Express {
         return;
       }
 
-      const safeHistory = Array.isArray(history)
-        ? history.filter((item) => item && (item.role === 'user' || item.role === 'model') && typeof item.text === 'string' && item.text.trim())
-          .slice(-4).map((item) => ({ role: item.role, text: item.text.slice(0, 600) }))
-        : [];
+      const effectiveBusinessId = typeof businessId === 'string' ? businessId.trim()
+        : typeof workspace?.business?.id === 'string' ? workspace.business.id.trim() : '';
+      const safeHistory = sanitizeAnalystUserHistory(history, historyBusinessId, effectiveBusinessId);
+      const conversationIntent = classifyAnalystIntent(question.trim());
       const contextQuestion = resolveAnalystQuestion(question.trim(), safeHistory);
 
       const safePeriod: ReportingPeriod =
@@ -500,6 +468,14 @@ export function createApiApp(): express.Express {
         },
       });
       const ledgerDurationMs = Date.now() - ledgerStartedAt;
+
+      if (conversationIntent === 'conversational_acknowledgement') {
+        res.json({
+          answer: 'You’re welcome. We can continue looking at your business finances whenever you’re ready.',
+          analysisSource: 'acknowledgement',
+        });
+        return;
+      }
 
       const contextStartedAt = Date.now();
       const { scopedContext, meta, insufficientData } = buildQuestionFinancialContext({
@@ -526,7 +502,7 @@ export function createApiApp(): express.Express {
           missingInfoOrAssumptions: '',
           practicalNextConsideration: '',
         };
-        res.json({ answer: clarification.directAnswer, structured: clarification, meta, analysisSource: 'deterministic' });
+        res.json({ answer: clarification.directAnswer, structured: clarification, meta, analysisSource: 'clarification' });
         return;
       }
 
@@ -549,6 +525,17 @@ export function createApiApp(): express.Express {
       }
 
       const promptStartedAt = Date.now();
+      const metricEvidence = buildAnalystMetricEvidence(scopedContext);
+      const resolvedPeriodForPrompt = (scopedContext.resolvedPeriod || {}) as Record<string, unknown>;
+      const conversationHistoryContext = formatAnalystConversationContext(safeHistory);
+      const modelRoute = routeAnalystModel({
+        question: question.trim(),
+        resolvedQuestion: contextQuestion,
+        intent: conversationIntent,
+        history: safeHistory,
+        availableMetricIds: metricEvidence.map((item) => item.metricId),
+        models: getAnalystModelConfig(),
+      });
       let ai: GoogleGenAI;
       try {
         ai = getGeminiClient();
@@ -561,7 +548,12 @@ export function createApiApp(): express.Express {
         'You are CashLens AI Analyst, a practical financial intelligence assistant for Nigerian small and medium-sized business owners.',
         'Use conversational, concise, non-technical language suited to a busy SME owner.',
         'Answer the latest question first. Keep routine answers focused and avoid repeating the dashboard.',
-        'A short topic hint may be included with a follow-up question. It identifies the subject only; use only the freshly retrieved scoped financial context for financial facts.',
+        `Conversation intent: ${conversationIntent}. A topic hint may be included with a follow-up question. It identifies only the subject; use only the freshly retrieved scoped financial context for financial facts.`,
+        conversationHistoryContext,
+        `Selected financial window: ${String(resolvedPeriodForPrompt.label || '')} (${String(resolvedPeriodForPrompt.startDate || '')} to ${String(resolvedPeriodForPrompt.endDate || '')}). Describe this exact window; do not call a rolling 30-day window “November-only”.`,
+        'For every financial figure in the prose, include a matching relevantFigures item with the exact metricId, amount, and period dates from APPROVED FINANCIAL METRICS. Never reuse an amount under another metric. For percentages, use only a metric whose denominatorMetricId is supplied.',
+        'Do not state a cause from a large amount alone. Only describe causal contribution when explicitly supported by period comparison evidence. If the records establish amounts but not a cause, say the cause is not established.',
+        'For recommendations, suggest practical next steps supported by current records and never promise improvement. For requests to explain again, use simpler everyday language and re-check all figures against the current context.',
         'Do not claim that the business records are complete just because processing succeeded. State only tracked data-quality findings and explain that completeness against real-world activity cannot be verified from the ledger alone.',
         'Distinguish invoice sales from money collected, unpaid invoices from money received, supplier bills from expenses already paid, and cash movement from profit. Do not state a cause or recommendation unless the supplied records support it; describe observed changes and qualify what cannot be confirmed.',
         'You MUST answer strictly from the verified, question-scoped financial context supplied below.',
@@ -583,36 +575,41 @@ export function createApiApp(): express.Express {
         '',
         'SCOPED BUSINESS FINANCIAL CONTEXT:',
         JSON.stringify(scopedContext, null, 2),
+        '',
+        'APPROVED FINANCIAL METRICS (only cite these IDs, values, units and date windows):',
+        JSON.stringify(metricEvidence),
       ].join('\n');
 
-      // Previous assistant messages may contain amounts from an earlier workspace. Keep only a
-      // safe topic hint in the current question; never send prior financial answers to Gemini.
-      const sanitizedHistory: Array<{ role: 'user' | 'model'; parts: Array<{ text: string }> }> = [];
-
       const promptBytes = Buffer.byteLength(systemInstruction, 'utf8') +
-        Buffer.byteLength(JSON.stringify(sanitizedHistory), 'utf8') +
-        Buffer.byteLength(question.trim(), 'utf8');
-      const requestClass = /\b(receivable|owe me|overdue|customer)\b/i.test(question) ? 'receivables'
-        : /\b(payable|bill|supplier|owe to)\b/i.test(question) ? 'payables'
-        : /\b(expense|spend|cost)\b/i.test(question) ? 'expenses'
-        : /\b(sales|collect|received)\b/i.test(question) ? 'sales_and_collections'
-        : /\b(cash|balance|afford|runway)\b/i.test(question) ? 'cash_position'
-        : 'general';
+        Buffer.byteLength(contextQuestion, 'utf8');
       console.info('[Analyst] Request prepared', JSON.stringify({
         ledgerDurationMs,
         ...dataPhaseDurations,
         contextDurationMs,
         promptPreparationMs: Date.now() - promptStartedAt,
         promptBytes,
-        requestClass,
-        historyTurns: sanitizedHistory.length,
+        requestClass: conversationIntent,
+        routingTier: modelRoute.tier,
+        selectedModel: modelRoute.selectedModel,
+        routeReason: modelRoute.reason,
+        historyTurns: safeHistory.length,
+        historyScopeMatched: historyBusinessId === effectiveBusinessId,
+        userContextTurns: safeHistory.length,
+        previousAssistantTurnsIgnored: Array.isArray(history) ? history.filter((item) => item?.role === 'model').length : 0,
         recordsEvaluated: meta.recordsEvaluated,
       }));
 
-      const cfg = getGeminiConfig();
+      const cfg = {
+        ...getGeminiConfig(),
+        defaultModel: modelRoute.selectedModel,
+        fallbackModel: modelRoute.fallbackModel,
+      };
       const modelStartedAt = Date.now();
+      const attemptedModels: string[] = [];
+      let latestProviderMetadata: ReturnType<typeof parseAnalystStructuredResponse>['providerMetadata'] | undefined;
       const execution = await executeGeminiWithFallback(
         (modelName, signal) => {
+          attemptedModels.push(modelName);
           const chatConfig = createChatMessageConfig({
               systemInstruction,
               responseMimeType: 'application/json',
@@ -633,11 +630,17 @@ export function createApiApp(): express.Express {
                     items: {
                       type: Type.OBJECT,
                       properties: {
+                        metricId: {
+                          type: Type.STRING,
+                          ...(metricEvidence.length ? { enum: metricEvidence.map((item) => item.metricId) } : {}),
+                        },
                         label: { type: Type.STRING },
                         value: { type: Type.STRING },
                         basis: { type: Type.STRING },
+                        periodStartDate: { type: Type.STRING },
+                        periodEndDate: { type: Type.STRING },
                       },
-                      required: ['label', 'value', 'basis'],
+                      required: ['metricId', 'label', 'value', 'basis', 'periodStartDate', 'periodEndDate'],
                     },
                   },
                   explanation: {
@@ -673,11 +676,6 @@ export function createApiApp(): express.Express {
                 },
                 required: [
                   'directAnswer',
-                  'relevantFigures',
-                  'explanation',
-                  'evidenceTransactions',
-                  'missingInfoOrAssumptions',
-                  'practicalNextConsideration',
                 ],
               },
             },
@@ -685,7 +683,6 @@ export function createApiApp(): express.Express {
           );
           const chat = ai.chats.create({
             model: modelName,
-            history: sanitizedHistory,
             config: chatConfig,
           });
 
@@ -693,11 +690,12 @@ export function createApiApp(): express.Express {
             message: contextQuestion,
             config: chatConfig,
           }).then((response) => {
-            const parsed = parseValidatedGeminiJson<AnalystStructuredAnswer>(response.text, isAnalystStructuredAnswer);
-            if (!isAnalystResponseGrounded(parsed, scopedContext)) {
-              throw new GeminiStructuredResponseError('invalid_schema');
+            const parsed = parseAnalystStructuredResponse(response);
+            latestProviderMetadata = parsed.providerMetadata;
+            if (!isStructuredAnalystResponseGrounded(parsed.answer, scopedContext)) {
+              throw new GeminiStructuredResponseError('grounding_validation_failed', parsed.providerMetadata);
             }
-            return parsed;
+            return parsed.answer;
           });
         },
         cfg,
@@ -705,9 +703,13 @@ export function createApiApp(): express.Express {
           operation: 'analyst',
           deadlineAtMs: geminiDeadlineAtMs,
           fallbackReserveMs,
-          maxRetries: 1,
+          // The router's second tier is the only recovery attempt for an Analyst request.
+          maxRetries: 0,
           retryTimeouts: false,
-          onAttemptDiagnostic: (event) => console.info('[Analyst] Model attempt', JSON.stringify(event)),
+          onAttemptDiagnostic: (event) => console.info('[Analyst] Model attempt', JSON.stringify({
+            ...event,
+            providerMetadata: event.providerMetadata || latestProviderMetadata,
+          })),
         }
       );
       const modelDurationMs = Date.now() - modelStartedAt;
@@ -719,15 +721,13 @@ export function createApiApp(): express.Express {
         explanation: structured.explanation.slice(0, 1800),
         missingInfoOrAssumptions: structured.missingInfoOrAssumptions.slice(0, 1000),
         practicalNextConsideration: structured.practicalNextConsideration.slice(0, 500),
-        relevantFigures: structured.relevantFigures.slice(0, 8).map((item) => ({
-          label: item.label.slice(0, 100), value: item.value.slice(0, 100), basis: item.basis.slice(0, 300),
-        })),
+        relevantFigures: normalizeGroundedAnalystFigures(structured.relevantFigures.slice(0, 8), scopedContext),
         evidenceTransactions: structured.evidenceTransactions.slice(0, 10).map((item) => ({
           date: item.date.slice(0, 40), counterparty: item.counterparty.slice(0, 120),
           amount: item.amount.slice(0, 100), referenceOrNote: item.referenceOrNote.slice(0, 250),
         })),
       };
-      if (!isAnalystResponseGrounded(boundedStructured, scopedContext)) {
+      if (!isStructuredAnalystResponseGrounded(boundedStructured, scopedContext)) {
         console.info('[Analyst] Deterministic response: model claims did not pass ledger grounding', JSON.stringify({
           ledgerDurationMs,
           contextDurationMs,
@@ -743,12 +743,15 @@ export function createApiApp(): express.Express {
         modelDurationMs,
         promptBytes,
         outputBytes: Buffer.byteLength(JSON.stringify(boundedStructured), 'utf8'),
-        requestClass,
-        responseValidation: 'passed',
+        requestClass: conversationIntent,
+        routingTier: modelRoute.tier,
+        selectedModel: modelRoute.selectedModel,
+        attemptedModels,
+        successfulModel: execution.modelUsed,
         usedFallback: execution.usedFallback,
+        responseValidation: 'passed',
         recordsEvaluated: meta.recordsEvaluated,
       }));
-      boundedStructured.practicalNextConsideration = deterministic.practicalNextConsideration;
       const answer = formatStructuredAnswerText(boundedStructured);
 
       res.json({

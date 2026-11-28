@@ -1,12 +1,12 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { DEMO_BUSINESS_ID, DEMO_TRANSACTIONS } from '../../data/demoBusiness';
+import { DEMO_BUSINESS_ID, DEMO_TRANSACTIONS, REFERENCE_TODAY } from '../../data/demoBusiness';
 import {
   buildQuestionFinancialContext,
   resolveQuestionIntentAndPeriod,
   retrieveScopedBusinessLedger,
 } from '../financialContextService';
-import { buildDeterministicAnalystAnswer, resolveAnalystQuestion } from '../deterministicAnalyst';
+import { buildDeterministicAnalystAnswer, classifyAnalystIntent, resolveAnalystQuestion } from '../deterministicAnalyst';
 
 test('resolveQuestionIntentAndPeriod detects explicit month, last month, this week, 90d, ytd, and fallback', () => {
   const oct = resolveQuestionIntentAndPeriod(
@@ -186,8 +186,60 @@ test('Analyst follow-up resolves from prior user topic only, without using model
   assert.equal(resolveAnalystQuestion('Why is it so high?', [
     { role: 'user', text: 'What are my biggest expenses?' },
     { role: 'model', text: 'Stock is high because your supplier raised prices.' },
-  ]), 'Why is it so high? (follow-up about the recorded expenses)');
+  ]), 'Why is it so high? (follow-up about recorded expenses and spending)');
+  assert.equal(resolveAnalystQuestion('How can I improve this?', [
+    { role: 'user', text: 'Why is my cash position reducing even though sales increased?' },
+  ]), 'Give practical, evidence-based ways to improve cash flow and the change in recorded cash. User follow-up: How can I improve this?');
+  assert.match(resolveAnalystQuestion("I don't understand", [
+    { role: 'user', text: 'Why is my cash position reducing even though sales increased?' },
+  ]), /Explain cash flow and the change in recorded cash again in simpler everyday language/);
+  assert.equal(classifyAnalystIntent('Thank you'), 'conversational_acknowledgement');
+  assert.equal(resolveAnalystQuestion('Thank you', [
+    { role: 'user', text: 'Why is my cash position reducing even though sales increased?' },
+  ]), 'Thank you');
+  assert.match(resolveAnalystQuestion('Okay, check it', [
+    { role: 'user', text: 'Why is my cash position reducing even though sales increased?' },
+    { role: 'user', text: 'How can I improve this?' },
+    { role: 'user', text: "I don't understand" },
+    { role: 'user', text: 'Thank you' },
+  ]), /Check cash flow and the change in recorded cash/);
   assert.equal(resolveAnalystQuestion('How much cash did I collect?', []), 'How much cash did I collect?');
+});
+
+test('Analyst classifies primary finance topics and conversational follow-ups', () => {
+  assert.equal(classifyAnalystIntent('Why is my cash position reducing even though sales increased?'), 'cash_flow');
+  assert.equal(classifyAnalystIntent('Who owes me money?'), 'receivables');
+  assert.equal(classifyAnalystIntent('Which bills are due?'), 'payables');
+  assert.equal(classifyAnalystIntent('What are my largest expenses?'), 'expenses');
+  assert.equal(classifyAnalystIntent('How can I improve this?'), 'recommendations');
+  assert.equal(classifyAnalystIntent('What should I do first?'), 'recommendations');
+  assert.equal(classifyAnalystIntent("I don't understand"), 'explanation');
+  assert.equal(classifyAnalystIntent('Okay, check it'), 'clarification');
+});
+
+test('demo Analyst distinguishes rolling 30-day figures from November-only figures without changing calculations', async () => {
+  const ledger = await retrieveScopedBusinessLedger({ businessId: DEMO_BUSINESS_ID });
+  const rolling = buildQuestionFinancialContext({
+    ledger, question: 'What were my sales and expenses?', selectedPeriod: '30d', referenceToday: REFERENCE_TODAY,
+  }).scopedContext;
+  const november = buildQuestionFinancialContext({
+    ledger, question: 'What were my sales and expenses?', selectedPeriod: 'this_month', referenceToday: REFERENCE_TODAY,
+  }).scopedContext;
+  const rollingCore = rolling.coreCashMetrics as Record<string, unknown>;
+  const monthCore = november.coreCashMetrics as Record<string, unknown>;
+  assert.deepEqual(rolling.resolvedPeriod, {
+    label: 'Last 30 Days', startDate: '2026-10-26', endDate: '2026-11-24',
+    comparisonPeriodLabel: 'Previous 30-Day Period', comparisonStartDate: '2026-09-26', comparisonEndDate: '2026-10-25',
+    inferredFromQuestion: false,
+  });
+  assert.equal(rollingCore.recordedInvoiceSalesInPeriod, '₦6,820,000');
+  assert.equal(rollingCore.totalIncomeReceivedInPeriod, '₦4,840,000');
+  assert.equal(rollingCore.totalExpensesPaidInPeriod, '₦7,365,000');
+  assert.equal(rollingCore.netCashMovementInPeriod, '-₦2,525,000');
+  assert.equal(rollingCore.closingCashAtPeriodEnd, '₦2,350,000');
+  assert.equal(monthCore.recordedInvoiceSalesInPeriod, '₦4,670,000');
+  assert.equal(monthCore.totalExpensesPaidInPeriod, '₦6,631,000');
+  assert.equal(monthCore.closingCashAtPeriodEnd, '₦2,350,000');
 });
 
 test('deterministic Analyst answers supplier payment follow-ups from recorded payment evidence', () => {

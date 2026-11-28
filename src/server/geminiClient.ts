@@ -2,6 +2,9 @@ import { GoogleGenAI, type GenerateContentConfig } from '@google/genai';
 
 export const DEFAULT_GEMINI_MODEL = 'gemini-4-hydrogen';
 export const DEFAULT_FALLBACK_MODEL = 'gemini-3.1-flash-lite';
+export const DEFAULT_ANALYST_ROUTINE_MODEL = 'gemini-3.1-flash-lite';
+export const DEFAULT_ANALYST_INTERMEDIATE_MODEL = 'gemini-3.5-flash';
+export const DEFAULT_ANALYST_ADVANCED_MODEL = 'gemini-3.8-flash';
 export const DEFAULT_ATTEMPT_TIMEOUT_MS = 9500;
 export const DEFAULT_TOTAL_DEADLINE_MS = 22000;
 
@@ -34,10 +37,60 @@ export class GeminiStructuredResponseError extends Error {
   readonly code = 'GEMINI_INVALID_STRUCTURED_RESPONSE';
   readonly status = 502;
 
-  constructor(readonly reason: 'empty' | 'invalid_json' | 'invalid_schema') {
+  constructor(
+    readonly reason:
+      | 'malformed_json'
+      | 'empty_response'
+      | 'missing_required_field'
+      | 'invalid_field_type'
+      | 'unsupported_response_shape'
+      | 'incomplete_response'
+      | 'schema_validation_failed'
+      | 'grounding_validation_failed'
+      | 'provider_blocked_response',
+    readonly providerMetadata?: GeminiSafeResponseMetadata
+  ) {
     super(`Gemini structured response rejected: ${reason}`);
     this.name = 'GeminiStructuredResponseError';
   }
+}
+
+export interface GeminiSafeResponseMetadata {
+  finishReason?: string;
+  blockReason?: string;
+  modelVersion?: string;
+  candidateCount?: number;
+  promptTokenCount?: number;
+  responseTokenCount?: number;
+}
+
+const SAFE_PROVIDER_REASONS = new Set([
+  'STOP', 'MAX_TOKENS', 'SAFETY', 'RECITATION', 'BLOCKLIST', 'PROHIBITED_CONTENT',
+  'SPII', 'OTHER', 'FINISH_REASON_UNSPECIFIED', 'BLOCKED_REASON_UNSPECIFIED',
+]);
+
+export function getGeminiSafeResponseMetadata(response: unknown): GeminiSafeResponseMetadata {
+  const root = isObject(response) ? response : {};
+  const candidates = Array.isArray(root.candidates) ? root.candidates : [];
+  const first = isObject(candidates[0]) ? candidates[0] : {};
+  const promptFeedback = isObject(root.promptFeedback) ? root.promptFeedback : {};
+  const usage = isObject(root.usageMetadata) ? root.usageMetadata : {};
+  const safeReason = (value: unknown): string | undefined => {
+    if (typeof value !== 'string') return undefined;
+    const normalized = value.toUpperCase().slice(0, 40);
+    return SAFE_PROVIDER_REASONS.has(normalized) ? normalized : 'OTHER';
+  };
+  const numeric = (value: unknown): number | undefined => typeof value === 'number' && Number.isFinite(value) ? value : undefined;
+  return {
+    ...(safeReason(first.finishReason) ? { finishReason: safeReason(first.finishReason) } : {}),
+    ...(safeReason(promptFeedback.blockReason) ? { blockReason: safeReason(promptFeedback.blockReason) } : {}),
+    ...(typeof root.modelVersion === 'string' && /^[a-zA-Z0-9._-]{1,80}$/.test(root.modelVersion)
+      ? { modelVersion: root.modelVersion }
+      : {}),
+    candidateCount: candidates.length,
+    ...(numeric(usage.promptTokenCount) !== undefined ? { promptTokenCount: numeric(usage.promptTokenCount) } : {}),
+    ...(numeric(usage.candidatesTokenCount) !== undefined ? { responseTokenCount: numeric(usage.candidatesTokenCount) } : {}),
+  };
 }
 
 function isObject(value: unknown): value is Record<string, unknown> {
@@ -86,7 +139,7 @@ export function parseValidatedGeminiJson<T>(
   validate: (value: unknown) => value is T
 ): T {
   const text = rawText?.trim() ?? '';
-  if (!text) throw new GeminiStructuredResponseError('empty');
+  if (!text) throw new GeminiStructuredResponseError('empty_response');
 
   const fenced = text.match(/^```(?:json)?\s*([\s\S]*?)\s*```$/i);
   const jsonText = fenced ? fenced[1].trim() : text;
@@ -94,10 +147,91 @@ export function parseValidatedGeminiJson<T>(
   try {
     parsed = JSON.parse(jsonText);
   } catch {
-    throw new GeminiStructuredResponseError('invalid_json');
+    throw new GeminiStructuredResponseError('malformed_json');
   }
-  if (!validate(parsed)) throw new GeminiStructuredResponseError('invalid_schema');
+  if (!validate(parsed)) throw new GeminiStructuredResponseError('schema_validation_failed');
   return parsed;
+}
+
+export function parseAnalystStructuredResponse(response: unknown): {
+  answer: {
+    directAnswer: string;
+    relevantFigures: Array<{ label: string; value: string; basis: string }>;
+    explanation: string;
+    evidenceTransactions: Array<{ date: string; counterparty: string; amount: string; referenceOrNote: string }>;
+    missingInfoOrAssumptions: string;
+    practicalNextConsideration: string;
+  };
+  providerMetadata: GeminiSafeResponseMetadata;
+} {
+  const metadata = getGeminiSafeResponseMetadata(response);
+  const finish = metadata.finishReason;
+  if (metadata.blockReason || ['SAFETY', 'RECITATION', 'BLOCKLIST', 'PROHIBITED_CONTENT', 'SPII'].includes(finish || '')) {
+    throw new GeminiStructuredResponseError('provider_blocked_response', metadata);
+  }
+  let rawText = '';
+  try {
+    const candidate = response as { text?: string } | null;
+    rawText = typeof candidate?.text === 'string' ? candidate.text.trim() : '';
+  } catch {
+    throw new GeminiStructuredResponseError('unsupported_response_shape', metadata);
+  }
+  if (!rawText) {
+    throw new GeminiStructuredResponseError(finish === 'MAX_TOKENS' ? 'incomplete_response' : 'empty_response', metadata);
+  }
+  if (finish === 'MAX_TOKENS') throw new GeminiStructuredResponseError('incomplete_response', metadata);
+
+  const fenced = rawText.match(/^```(?:json)?\s*([\s\S]*?)\s*```$/i);
+  const jsonText = fenced ? fenced[1].trim() : rawText;
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(jsonText);
+  } catch {
+    throw new GeminiStructuredResponseError('malformed_json', metadata);
+  }
+  if (!isObject(parsed)) throw new GeminiStructuredResponseError('unsupported_response_shape', metadata);
+  if (!Object.hasOwn(parsed, 'directAnswer')) throw new GeminiStructuredResponseError('missing_required_field', metadata);
+  if (typeof parsed.directAnswer !== 'string' || !parsed.directAnswer.trim()) {
+    throw new GeminiStructuredResponseError('invalid_field_type', metadata);
+  }
+  const optionalStrings = ['explanation', 'missingInfoOrAssumptions', 'practicalNextConsideration'] as const;
+  for (const field of optionalStrings) {
+    if (parsed[field] !== undefined && typeof parsed[field] !== 'string') {
+      throw new GeminiStructuredResponseError('invalid_field_type', metadata);
+    }
+  }
+  const arrayFields = ['relevantFigures', 'evidenceTransactions'] as const;
+  for (const field of arrayFields) {
+    if (parsed[field] !== undefined && !Array.isArray(parsed[field])) {
+      throw new GeminiStructuredResponseError('invalid_field_type', metadata);
+    }
+  }
+  const figures = (parsed.relevantFigures || []) as unknown[];
+  for (const item of figures) {
+    if (!isObject(item) || !hasStringFields(item, ['metricId', 'label', 'value', 'basis', 'periodStartDate', 'periodEndDate'])) {
+      throw new GeminiStructuredResponseError('invalid_field_type', metadata);
+    }
+  }
+  const evidence = (parsed.evidenceTransactions || []) as unknown[];
+  for (const item of evidence) {
+    if (!isObject(item) || !hasStringFields(item, ['date', 'counterparty', 'amount', 'referenceOrNote'])) {
+      throw new GeminiStructuredResponseError('invalid_field_type', metadata);
+    }
+  }
+
+  return {
+    answer: {
+      directAnswer: parsed.directAnswer.trim().slice(0, 900),
+      relevantFigures: (figures as Array<{
+        metricId: string; label: string; value: string; basis: string; periodStartDate: string; periodEndDate: string;
+      }>).slice(0, 8),
+      explanation: (parsed.explanation as string | undefined)?.trim().slice(0, 1800) || '',
+      evidenceTransactions: (evidence as Array<{ date: string; counterparty: string; amount: string; referenceOrNote: string }>).slice(0, 10),
+      missingInfoOrAssumptions: (parsed.missingInfoOrAssumptions as string | undefined)?.trim().slice(0, 1000) || '',
+      practicalNextConsideration: (parsed.practicalNextConsideration as string | undefined)?.trim().slice(0, 500) || '',
+    },
+    providerMetadata: metadata,
+  };
 }
 
 export interface GeminiRuntimeConfig {
@@ -108,6 +242,12 @@ export interface GeminiRuntimeConfig {
   maxJitterMs: number;
   attemptTimeoutMs: number;
   totalDeadlineMs: number;
+}
+
+export interface AnalystModelConfig {
+  routineModel: string;
+  intermediateModel: string;
+  advancedModel: string;
 }
 
 const VALID_GEMINI_MODEL_PATTERN = /^gemini-[a-z0-9.-]{2,60}$/i;
@@ -171,6 +311,21 @@ export function getGeminiConfig(env: NodeJS.ProcessEnv = process.env): GeminiRun
     attemptTimeoutMs,
     totalDeadlineMs,
   };
+}
+
+/** Analyst-specific tier IDs; other AI operations retain their existing model configuration. */
+export function getAnalystModelConfig(env: NodeJS.ProcessEnv = process.env): AnalystModelConfig {
+  const routineModel = sanitizeGeminiModelId(env.GEMINI_ANALYST_ROUTINE_MODEL, DEFAULT_ANALYST_ROUTINE_MODEL);
+  const configuredIntermediate = sanitizeGeminiModelId(env.GEMINI_ANALYST_INTERMEDIATE_MODEL, DEFAULT_ANALYST_INTERMEDIATE_MODEL);
+  const intermediateModel = configuredIntermediate !== routineModel
+    ? configuredIntermediate
+    : [DEFAULT_ANALYST_INTERMEDIATE_MODEL, DEFAULT_ANALYST_ADVANCED_MODEL].find((model) => model !== routineModel)!;
+  const configuredAdvanced = sanitizeGeminiModelId(env.GEMINI_ANALYST_ADVANCED_MODEL, DEFAULT_ANALYST_ADVANCED_MODEL);
+  const advancedModel = new Set([routineModel, intermediateModel]).has(configuredAdvanced)
+    ? [DEFAULT_ANALYST_ADVANCED_MODEL, DEFAULT_ANALYST_INTERMEDIATE_MODEL, DEFAULT_ANALYST_ROUTINE_MODEL]
+      .find((model) => !new Set([routineModel, intermediateModel]).has(model)) || DEFAULT_ANALYST_ADVANCED_MODEL
+    : configuredAdvanced;
+  return { routineModel, intermediateModel, advancedModel };
 }
 
 export function isGeminiApiKeyConfigured(env: NodeJS.ProcessEnv = process.env): boolean {
@@ -339,6 +494,9 @@ export function classifyGeminiError(err: unknown): ClassifiedGeminiError {
     const isModelFreeTierQuota =
       lower.includes('free_tier_requests') ||
       (lower.includes('quota exceeded for metric') && lower.includes('model:'));
+    const isModelScopedQuota =
+      lower.includes('permodel') || lower.includes('per_model') || lower.includes('per model') ||
+      lower.includes('perprojectpermodel');
     const isDailyExhausted =
       lower.includes('perday') ||
       lower.includes('per_day') ||
@@ -351,7 +509,7 @@ export function classifyGeminiError(err: unknown): ClassifiedGeminiError {
       isModelFreeTierQuota;
 
     if (isDailyExhausted) {
-      const canFallback = isZeroLimit || isModelFreeTierQuota;
+      const canFallback = isZeroLimit || isModelFreeTierQuota || isModelScopedQuota;
       return {
         status: 429,
         code: 'GEMINI_DAILY_QUOTA_EXHAUSTED',
@@ -512,6 +670,8 @@ export interface RetryExecutionOptions {
     outcome: 'success' | 'failure';
     statusCode: number;
     failureCategory?: string;
+    failureReasonCode?: string;
+    providerMetadata?: GeminiSafeResponseMetadata;
     timeoutMs: number;
   }) => void;
 }
@@ -606,6 +766,9 @@ export async function executeWithRetry<T>(
           outcome: 'failure',
           statusCode: classified.status,
           failureCategory: classified.category,
+          ...(err instanceof GeminiStructuredResponseError
+            ? { failureReasonCode: err.reason, providerMetadata: err.providerMetadata }
+            : {}),
           timeoutMs: callTimeoutMs,
         });
       } catch { /* Diagnostics must never interrupt an AI request. */ }

@@ -342,9 +342,12 @@ export interface WeeklyInsightPayload {
 }
 
 export interface AnalystFigureItem {
+  metricId?: string;
   label: string;
   value: string;
   basis: string;
+  periodStartDate?: string;
+  periodEndDate?: string;
 }
 
 export interface AnalystEvidenceItem {
@@ -379,7 +382,7 @@ export interface AnalystMessage {
   text: string;
   structured?: AnalystStructuredAnswer;
   meta?: AnalystResponseMetadata;
-  analysisSource?: 'ai' | 'deterministic';
+  analysisSource?: 'ai' | 'deterministic' | 'acknowledgement' | 'clarification';
   timestamp: string;
 }
 

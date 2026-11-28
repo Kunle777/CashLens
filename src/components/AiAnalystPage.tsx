@@ -21,7 +21,7 @@ import {
   resolveApiUrl,
 } from '../lib/apiClient';
 import { calculateFinancialMetrics, formatCurrency } from '../lib/finance';
-import { getCurrentUserIdToken } from '../lib/firebase';
+import { auth, getCurrentUserIdToken, subscribeToAuth } from '../lib/firebase';
 import type {
   AnalystMessage,
   AnalystResponseMetadata,
@@ -253,6 +253,7 @@ export function AiAnalystPage({
   onOpenConversationalEntry,
 }: AiAnalystPageProps) {
   const [messages, setMessages] = useState<AnalystMessage[]>([]);
+  const [authIdentity, setAuthIdentity] = useState(() => auth.currentUser?.uid ?? null);
   const [input, setInput] = useState('');
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -260,6 +261,8 @@ export function AiAnalystPage({
   const bottomRef = useRef<HTMLDivElement>(null);
   const requestAbortRef = useRef<AbortController | null>(null);
   const requestInFlightRef = useRef(false);
+
+  useEffect(() => subscribeToAuth((user) => setAuthIdentity(user?.uid ?? null)), []);
 
   const metrics = calculateFinancialMetrics(transactions, receivables, payables, settings, period);
   const cur = settings.currency;
@@ -278,7 +281,7 @@ export function AiAnalystPage({
     return () => {
       requestAbortRef.current?.abort();
     };
-  }, [settings.id]);
+  }, [settings.id, authIdentity]);
 
   useEffect(() => {
     bottomRef.current?.scrollIntoView({ behavior: 'smooth' });
@@ -331,6 +334,7 @@ export function AiAnalystPage({
       const bodyPayload: Record<string, unknown> = {
         question: trimmed,
         history: historySource.map((m) => ({ role: m.role, text: m.text })),
+        historyBusinessId: settings.id,
         businessId: settings.id,
         selectedPeriod: period,
       };
@@ -359,7 +363,7 @@ export function AiAnalystPage({
         answer: string;
         structured?: AnalystStructuredAnswer;
         meta?: AnalystResponseMetadata;
-          analysisSource?: 'ai' | 'deterministic';
+          analysisSource?: 'ai' | 'deterministic' | 'acknowledgement' | 'clarification';
       }>(res, 'AI Analyst request failed.');
 
       const modelMessage: AnalystMessage = {

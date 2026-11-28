@@ -6,16 +6,22 @@ import {
   createChatMessageConfig,
   DEFAULT_FALLBACK_MODEL,
   DEFAULT_GEMINI_MODEL,
+  DEFAULT_ANALYST_ROUTINE_MODEL,
+  DEFAULT_ANALYST_INTERMEDIATE_MODEL,
+  DEFAULT_ANALYST_ADVANCED_MODEL,
+  GeminiStructuredResponseError,
   executeGeminiWithFallback,
+  getAnalystModelConfig,
   executeWithRetry,
   GeminiExecutionError,
-  GeminiStructuredResponseError,
   getGeminiConfig,
   isAnalystStructuredAnswer,
   isRawExtractedEntryPayload,
   isGeminiApiKeyConfigured,
+  parseAnalystStructuredResponse,
   parseValidatedGeminiJson,
 } from '../geminiClient';
+import { routeAnalystModel } from '../analystModelRouter.ts';
 
 test('chat message config preserves system instruction and uses SDK JSON schema output config', () => {
   const controller = new AbortController();
@@ -46,7 +52,10 @@ test('chat message config preserves system instruction and uses SDK JSON schema 
 
 const validAnalystAnswer = {
   directAnswer: 'Cash received was greater than cash paid.',
-  relevantFigures: [{ label: 'Net movement', value: 'NGN 20', basis: 'Ledger total' }],
+  relevantFigures: [{
+    metricId: 'cash_movement.current', label: 'Net movement', value: 'NGN 20', basis: 'Ledger total',
+    periodStartDate: '2026-11-01', periodEndDate: '2026-11-24',
+  }],
   explanation: 'Based on recorded transactions.',
   evidenceTransactions: [],
   missingInfoOrAssumptions: 'None',
@@ -77,14 +86,14 @@ test('ordinary prose beginning with "This is a" is rejected without extracting e
 test('truncated structured JSON is rejected as a controlled response error', () => {
   assert.throws(
     () => parseValidatedGeminiJson('{"directAnswer":"unfinished"', isAnalystStructuredAnswer),
-    (error: unknown) => error instanceof GeminiStructuredResponseError && error.reason === 'invalid_json'
+    (error: unknown) => error instanceof GeminiStructuredResponseError && error.reason === 'malformed_json'
   );
 });
 
 test('empty model response is rejected as a controlled response error', () => {
   assert.throws(
     () => parseValidatedGeminiJson('  ', isAnalystStructuredAnswer),
-    (error: unknown) => error instanceof GeminiStructuredResponseError && error.reason === 'empty'
+    (error: unknown) => error instanceof GeminiStructuredResponseError && error.reason === 'empty_response'
   );
 });
 
@@ -94,6 +103,55 @@ test('missing required fields and incorrect field types are rejected before answ
 
   const wrongType = { ...validAnalystAnswer, relevantFigures: 'NGN 20' };
   assert.throws(() => parseValidatedGeminiJson(JSON.stringify(wrongType), isAnalystStructuredAnswer), GeminiStructuredResponseError);
+});
+
+test('Analyst parser accepts minimal JSON and defaults optional response sections', () => {
+  const parsed = parseAnalystStructuredResponse({
+    text: JSON.stringify({ directAnswer: 'You collected NGN 100.' }),
+    candidates: [{ finishReason: 'STOP' }],
+    usageMetadata: { promptTokenCount: 15, candidatesTokenCount: 8 },
+    modelVersion: 'test-model-1',
+  });
+  assert.deepEqual(parsed.answer, {
+    directAnswer: 'You collected NGN 100.', relevantFigures: [], explanation: '',
+    evidenceTransactions: [], missingInfoOrAssumptions: '', practicalNextConsideration: '',
+  });
+  assert.deepEqual(parsed.providerMetadata, {
+    finishReason: 'STOP', candidateCount: 1, promptTokenCount: 15,
+    responseTokenCount: 8, modelVersion: 'test-model-1',
+  });
+});
+
+test('Analyst parser classifies unsupported shapes, missing fields, bad types and incomplete responses', () => {
+  const cases: Array<[unknown, string]> = [
+    [{ text: '' }, 'empty_response'],
+    [{ text: '{"directAnswer":"unfinished"', candidates: [{ finishReason: 'MAX_TOKENS' }] }, 'incomplete_response'],
+    [{ text: 'This is a plain response.' }, 'malformed_json'],
+    [{ text: '[]' }, 'unsupported_response_shape'],
+    [{ text: '{}' }, 'missing_required_field'],
+    [{ text: '{"directAnswer":12}' }, 'invalid_field_type'],
+  ];
+  for (const [response, reason] of cases) {
+    assert.throws(
+      () => parseAnalystStructuredResponse(response),
+      (error: unknown) => error instanceof GeminiStructuredResponseError && error.reason === reason
+    );
+  }
+});
+
+test('Analyst parser classifies every provider-blocked finish reason', () => {
+  for (const finishReason of ['SAFETY', 'RECITATION', 'BLOCKLIST', 'PROHIBITED_CONTENT', 'SPII']) {
+    assert.throws(
+      () => parseAnalystStructuredResponse({
+        text: '', candidates: [{ finishReason }],
+      }),
+      (error: unknown) => error instanceof GeminiStructuredResponseError && error.reason === 'provider_blocked_response'
+    );
+  }
+  assert.throws(
+    () => parseAnalystStructuredResponse({ text: '', promptFeedback: { blockReason: 'SAFETY' } }),
+    (error: unknown) => error instanceof GeminiStructuredResponseError && error.reason === 'provider_blocked_response'
+  );
 });
 
 test('conversational extraction validates required fields and rejects incorrect numeric/type fields', () => {
@@ -124,14 +182,16 @@ test('malformed primary response falls back to a valid response using the same s
     async (model) => {
       models.push(model);
       const text = model === DEFAULT_GEMINI_MODEL ? 'This is a plain text response.' : JSON.stringify(validAnalystAnswer);
-      return parseValidatedGeminiJson(text, isAnalystStructuredAnswer);
+      return parseAnalystStructuredResponse({ text }).answer;
     },
     { ...getGeminiConfig({}), maxRetries: 0 },
     { operation: 'analyst', logger: { info: () => {}, warn: () => {}, error: () => {} } }
   );
   assert.deepEqual(models, [DEFAULT_GEMINI_MODEL, DEFAULT_FALLBACK_MODEL]);
   assert.equal(execution.usedFallback, true);
-  assert.deepEqual(execution.result, validAnalystAnswer);
+  assert.deepEqual(execution.result, {
+    ...validAnalystAnswer,
+  });
 });
 
 test('malformed primary and fallback responses return controlled failure and never fabricate an answer', async () => {
@@ -194,7 +254,7 @@ test('getGeminiConfig defaults to gemini-4-hydrogen with gemini-3.1-flash-lite f
 });
 
 test('classifyGeminiError distinguishes auth, billing, daily quota, transient 429, 503, and 404', () => {
-  const invalidStructured = classifyGeminiError(new GeminiStructuredResponseError('invalid_json'));
+  const invalidStructured = classifyGeminiError(new GeminiStructuredResponseError('malformed_json'));
   assert.equal(invalidStructured.status, 502);
   assert.equal(invalidStructured.code, 'GEMINI_INVALID_STRUCTURED_RESPONSE');
   assert.equal(invalidStructured.category, 'invalid_model_response');
@@ -217,7 +277,7 @@ test('classifyGeminiError distinguishes auth, billing, daily quota, transient 42
   assert.equal(dailyQuotaErr.category, 'daily_quota');
   assert.equal(dailyQuotaErr.code, 'GEMINI_DAILY_QUOTA_EXHAUSTED');
   assert.equal(dailyQuotaErr.retryable, false);
-  assert.equal(dailyQuotaErr.shouldTryFallback, false);
+  assert.equal(dailyQuotaErr.shouldTryFallback, true);
 
   const zeroLimitErr = classifyGeminiError(
     new Error('429 RESOURCE_EXHAUSTED: Quota exceeded for free_tier_requests, limit: 0')
@@ -501,4 +561,99 @@ test('real Google 429 free_tier_requests error containing billing boilerplate tr
       err instanceof GeminiExecutionError && err.effectiveClassified.status === 429
   );
   assert.deepEqual(bothQuotaCalls, ['gemini-4-hydrogen', 'gemini-3.1-flash-lite']);
+});
+
+const analystModelTiers = {
+  routineModel: DEFAULT_ANALYST_ROUTINE_MODEL,
+  intermediateModel: DEFAULT_ANALYST_INTERMEDIATE_MODEL,
+  advancedModel: DEFAULT_ANALYST_ADVANCED_MODEL,
+};
+const analystEvidenceIds = [
+  'cash_collections.current', 'invoice_sales.current', 'expenses_paid.current',
+  'receivables.total', 'payables.total', 'closing_cash.current',
+];
+
+test('Analyst router selects routine, intermediate and advanced tiers with their prescribed fallbacks', () => {
+  const routine = routeAnalystModel({ question: 'How much did I collect?', intent: 'sales_and_collections', models: analystModelTiers, availableMetricIds: analystEvidenceIds });
+  assert.deepEqual([routine.tier, routine.selectedModel, routine.fallbackModel], ['routine', DEFAULT_ANALYST_ROUTINE_MODEL, DEFAULT_ANALYST_INTERMEDIATE_MODEL]);
+  const intermediate = routeAnalystModel({ question: 'Why is my cash position reducing?', intent: 'cash_flow', models: analystModelTiers, availableMetricIds: analystEvidenceIds });
+  assert.deepEqual([intermediate.tier, intermediate.selectedModel, intermediate.fallbackModel], ['intermediate', DEFAULT_ANALYST_INTERMEDIATE_MODEL, DEFAULT_ANALYST_ADVANCED_MODEL]);
+  const advanced = routeAnalystModel({
+    question: 'Investigate how cash flow, receivables and supplier obligations changed across the last two periods.',
+    intent: 'cash_flow', models: analystModelTiers, availableMetricIds: analystEvidenceIds,
+  });
+  assert.deepEqual([advanced.tier, advanced.selectedModel, advanced.fallbackModel], ['advanced', DEFAULT_ANALYST_ADVANCED_MODEL, DEFAULT_ANALYST_INTERMEDIATE_MODEL]);
+});
+
+test('short recommendations inherit previous topic and route to intermediate tier', () => {
+  const route = routeAnalystModel({
+    question: 'How can I improve this?', resolvedQuestion: 'Give practical ways to improve cash flow.',
+    intent: 'recommendations', history: [{ role: 'user', text: 'Why is my cash position reducing?' }],
+    models: analystModelTiers, availableMetricIds: analystEvidenceIds,
+  });
+  assert.equal(route.tier, 'intermediate');
+  assert.equal(route.selectedModel, DEFAULT_ANALYST_INTERMEDIATE_MODEL);
+});
+
+test('Analyst tier configuration uses candidate defaults and safely corrects invalid or duplicate IDs', () => {
+  assert.deepEqual(getAnalystModelConfig({}), analystModelTiers);
+  assert.deepEqual(getAnalystModelConfig({
+    GEMINI_ANALYST_ROUTINE_MODEL: DEFAULT_ANALYST_ROUTINE_MODEL,
+    GEMINI_ANALYST_INTERMEDIATE_MODEL: 'not a model',
+    GEMINI_ANALYST_ADVANCED_MODEL: DEFAULT_ANALYST_ROUTINE_MODEL,
+  }), analystModelTiers);
+});
+
+test('routed execution makes at most two attempts, reuses the same evidence and reports fallback success', async () => {
+  const route = routeAnalystModel({ question: 'How much did I collect?', intent: 'sales_and_collections', models: analystModelTiers, availableMetricIds: analystEvidenceIds });
+  const config = {
+    ...getGeminiConfig({}), defaultModel: route.selectedModel, fallbackModel: route.fallbackModel,
+    maxRetries: 3, attemptTimeoutMs: 500, totalDeadlineMs: 2000,
+  };
+  const authorizedEvidence = Object.freeze({ metricId: 'cash_collections.current', value: 'NGN 600', periodStartDate: '2026-11-01', periodEndDate: '2026-11-24' });
+  const attempts: string[] = [];
+  const passedEvidence: object[] = [];
+  const result = await executeGeminiWithFallback(async (model) => {
+    attempts.push(model);
+    passedEvidence.push(authorizedEvidence);
+    if (attempts.length === 1) throw new GeminiStructuredResponseError('malformed_json');
+    return 'grounded fallback answer';
+  }, config, { maxRetries: 0, retryTimeouts: false, operation: 'analyst' });
+  assert.deepEqual(attempts, [DEFAULT_ANALYST_ROUTINE_MODEL, DEFAULT_ANALYST_INTERMEDIATE_MODEL]);
+  assert.equal(attempts.length, 2);
+  assert.equal(passedEvidence[0], passedEvidence[1]);
+  assert.equal(result.usedFallback, true);
+  assert.equal(result.modelUsed, DEFAULT_ANALYST_INTERMEDIATE_MODEL);
+  assert.equal(result.result, 'grounded fallback answer');
+});
+
+test('invalid, grounding-failed and blocked responses each permit only one valid fallback attempt', async () => {
+  for (const reason of ['malformed_json', 'grounding_validation_failed', 'provider_blocked_response'] as const) {
+    const calls: string[] = [];
+    const result = await executeGeminiWithFallback(async (model) => {
+      calls.push(model);
+      if (calls.length === 1) throw new GeminiStructuredResponseError(reason);
+      return 'independently constructed fallback';
+    }, {
+      ...getGeminiConfig({}), defaultModel: analystModelTiers.intermediateModel,
+      fallbackModel: analystModelTiers.advancedModel, maxRetries: 2,
+    }, { maxRetries: 0, operation: 'analyst', retryTimeouts: false });
+    assert.deepEqual(calls, [analystModelTiers.intermediateModel, analystModelTiers.advancedModel]);
+    assert.equal(result.result, 'independently constructed fallback');
+    assert.equal(result.usedFallback, true);
+  }
+});
+
+test('model-scoped quota skips retries and proceeds directly to the configured fallback', async () => {
+  const calls: string[] = [];
+  const result = await executeGeminiWithFallback(async (model) => {
+    calls.push(model);
+    if (calls.length === 1) throw new Error('429 RESOURCE_EXHAUSTED: Quota exceeded for free_tier_requests, model: gemini-3.5-flash');
+    return 'fallback completed';
+  }, {
+    ...getGeminiConfig({}), defaultModel: analystModelTiers.intermediateModel,
+    fallbackModel: analystModelTiers.advancedModel, maxRetries: 3,
+  }, { maxRetries: 0, operation: 'analyst' });
+  assert.deepEqual(calls, [analystModelTiers.intermediateModel, analystModelTiers.advancedModel]);
+  assert.equal(result.result, 'fallback completed');
 });

@@ -3,7 +3,7 @@ import fs from 'node:fs';
 import http from 'node:http';
 import path from 'node:path';
 import test from 'node:test';
-import { createApiApp, isAnalystResponseGrounded } from '../app.ts';
+import { createApiApp, formatAnalystConversationContext, isAnalystResponseGrounded, sanitizeAnalystUserHistory } from '../app.ts';
 
 async function withTestServer(
   fn: (baseUrl: string) => Promise<void>
@@ -68,32 +68,125 @@ test('AI Analyst returns an authorized deterministic financial summary when Gemi
   }
 });
 
-test('Analyst grounding rejects unsupported financial values and causal claims', () => {
-  const baseAnswer = {
-    directAnswer: 'Cash expenses paid were ₦900.',
-    relevantFigures: [{ label: 'Expenses', value: '₦900', basis: 'Verified current period' }],
-    explanation: 'Recorded collections were lower than recorded expenses.',
-    evidenceTransactions: [],
-    missingInfoOrAssumptions: 'Based on authorized ledger records.',
-    practicalNextConsideration: 'Consider the figures carefully.',
+test('Analyst resolves a short follow-up from user history and handles thanks without a model call', async () => {
+  const previousKey = process.env.GEMINI_API_KEY;
+  delete process.env.GEMINI_API_KEY;
+  try {
+    await withTestServer(async (baseUrl) => {
+      const followUp = await fetch(`${baseUrl}/api/ai/analyst`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          businessId: 'demo-zaria-wholesale', historyBusinessId: 'demo-zaria-wholesale', selectedPeriod: '30d', question: 'Okay, check it',
+          history: [
+            { role: 'user', text: 'Why is my cash position reducing even though sales increased?' },
+            { role: 'model', text: 'An earlier answer, which is not financial evidence.' },
+          ],
+        }),
+      });
+      assert.equal(followUp.status, 200);
+      const result = await followUp.json() as { analysisSource: string; answer: string };
+      assert.equal(result.analysisSource, 'deterministic');
+      assert.match(result.answer, /closing cash/i);
+
+      const acknowledgement = await fetch(`${baseUrl}/api/ai/analyst`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          businessId: 'demo-zaria-wholesale', question: 'Okay, thank you',
+          history: [{ role: 'user', text: 'Why is my cash position reducing?' }],
+        }),
+      });
+      assert.equal(acknowledgement.status, 200);
+      const thanks = await acknowledgement.json() as { analysisSource: string; answer: string };
+      assert.equal(thanks.analysisSource, 'acknowledgement');
+      assert.match(thanks.answer, /welcome/i);
+    });
+  } finally {
+    if (previousKey === undefined) delete process.env.GEMINI_API_KEY;
+    else process.env.GEMINI_API_KEY = previousKey;
+  }
+});
+
+test('Analyst passes only scoped prior user questions to its model context', () => {
+  const submitted = [
+    ...Array.from({ length: 9 }, (_, index) => ({ role: 'user' as const, text: `Previous question ${index + 1}` })),
+    { role: 'model' as const, text: 'Unverified AI claim: cash fell because a named customer delayed payment.' },
+  ];
+  const history = sanitizeAnalystUserHistory(submitted, 'biz-one', 'biz-one');
+  assert.equal(history.length, 8);
+  assert.equal(history[0].text, 'Previous question 2');
+  const promptContext = formatAnalystConversationContext(history);
+  assert.match(promptContext, /Previous question 9/);
+  assert.doesNotMatch(promptContext, /Unverified AI claim|named customer/);
+  assert.deepEqual(sanitizeAnalystUserHistory(submitted, 'biz-one', 'biz-two'), []);
+});
+
+function groundingFixture() {
+  return {
+    referenceToday: '2026-11-24',
+    resolvedPeriod: {
+      label: 'November 1–24', startDate: '2026-11-01', endDate: '2026-11-24',
+      comparisonPeriodLabel: 'October 1–24', comparisonStartDate: '2026-10-01', comparisonEndDate: '2026-10-24',
+    },
+    coreCashMetrics: {
+      totalIncomeReceivedInPeriod: '₦600', recordedInvoiceSalesInPeriod: '₦1,200',
+      totalExpensesPaidInPeriod: '₦900', openingCashAtPeriodStart: '₦1,000',
+      closingCashAtPeriodEnd: '₦700', netCashMovementInPeriod: '-₦300',
+      outstandingReceivablesTotal: '₦500', overdueReceivablesTotal: '₦200',
+      outstandingPayablesTotal: '₦450', upcomingPayablesWithin30Days: '₦100',
+    },
+    periodOverPeriodComparison: {
+      previousIncome: '₦500', incomeDelta: '+₦100', incomeDeltaPct: 20,
+      recordedInvoiceSalesPrevious: '₦1,000', recordedInvoiceSalesDelta: '+₦200', recordedInvoiceSalesDeltaPct: 20,
+      previousExpenses: '₦600', expenseDelta: '+₦300', expenseDeltaPct: 50,
+      topCategoryChanges: [],
+    },
+    categoryTotals: { expenseCategories: [{ category: 'Stock purchases', totalFormatted: '₦700' }] },
   };
-  const context = { coreCashMetrics: { totalExpensesPaidInPeriod: '₦900', totalIncomeReceivedInPeriod: '₦600' } };
-  assert.equal(isAnalystResponseGrounded(baseAnswer, context), true);
-  assert.equal(isAnalystResponseGrounded({ ...baseAnswer, directAnswer: 'Cash expenses were ₦9,000.' }, context), false);
-  assert.equal(isAnalystResponseGrounded({ ...baseAnswer, explanation: 'Customers delayed their payments because of poor service.' }, context), false);
-  assert.equal(isAnalystResponseGrounded({
-    ...baseAnswer,
-    directAnswer: 'Expenses were NGN 900.',
-    relevantFigures: [],
-  }, context), true);
-  assert.equal(isAnalystResponseGrounded({
-    ...baseAnswer,
-    explanation: 'Expenses increased by 80%.',
-  }, context), false);
-  assert.equal(isAnalystResponseGrounded({
-    ...baseAnswer,
-    explanation: 'This changed on 2026-10-01.',
-  }, context), false);
+}
+
+function figure(metricId: string, value: string, start = '2026-11-01', end = '2026-11-24') {
+  return { metricId, label: 'untrusted model label', value, basis: 'untrusted model basis', periodStartDate: start, periodEndDate: end };
+}
+
+function answer(directAnswer: string, relevantFigures: ReturnType<typeof figure>[], explanation = '') {
+  return {
+    directAnswer, relevantFigures, explanation, evidenceTransactions: [],
+    missingInfoOrAssumptions: '', practicalNextConsideration: '',
+  };
+}
+
+test('Analyst grounding validates metric identity, exact values, units, periods and percentage denominators', () => {
+  const context = groundingFixture();
+  assert.equal(isAnalystResponseGrounded(answer('Cash collected was $600.', [figure('cash_collections.current', '$600')]), context), false);
+  assert.equal(isAnalystResponseGrounded(answer('Cash collected was ₦600.', [figure('cash_collections.current', '₦600')]), context), true);
+  assert.equal(isAnalystResponseGrounded(answer('Cash collected was ₦900.', [figure('expenses_paid.current', '₦900')]), context), false);
+  assert.equal(isAnalystResponseGrounded(answer('Cash collected was ₦600.', [figure('cash_collections.current', '₦500')]), context), false);
+  assert.equal(isAnalystResponseGrounded(answer('Cash collected was ₦600.', [figure('cash_collections.current', '₦600', '2026-10-26', '2026-11-24')]), context), false);
+  assert.equal(isAnalystResponseGrounded(answer('Expenses paid increased by 50%.', [figure('expenses_paid.change_percent', '50%')]), context), true);
+  assert.equal(isAnalystResponseGrounded(answer('Expenses paid increased by 60%.', [figure('expenses_paid.change_percent', '60%')]), context), false);
+  assert.equal(isAnalystResponseGrounded(answer('Opening cash was ₦1,000 and closing cash was ₦700.', [
+    figure('opening_cash.current', '₦1,000'), figure('closing_cash.current', '₦700'),
+  ]), context), true);
+});
+
+test('Analyst grounding rejects mismatched rolling-period labels and unsupported causes', () => {
+  const context = groundingFixture();
+  const monthly = answer('November 1–24 expenses paid were ₦900.', [figure('expenses_paid.current', '₦900')]);
+  assert.equal(isAnalystResponseGrounded(monthly, context), true);
+  const rolling = {
+    ...context,
+    resolvedPeriod: { ...context.resolvedPeriod, label: 'Last 30 Days', startDate: '2026-10-26', endDate: '2026-11-24' },
+  };
+  assert.equal(isAnalystResponseGrounded(answer('November expenses paid were ₦900.', [
+    figure('expenses_paid.current', '₦900', '2026-10-26', '2026-11-24'),
+  ]), rolling), false);
+  assert.equal(isAnalystResponseGrounded(answer('Last 30 days (October 26–November 24), expenses paid were ₦900.', [
+    figure('expenses_paid.current', '₦900', '2026-10-26', '2026-11-24'),
+  ]), rolling), true);
+  assert.equal(isAnalystResponseGrounded(answer('Stock purchases caused the cash position to fall.', []), context), false);
+  assert.equal(isAnalystResponseGrounded(answer('Expenses paid exceeded cash collected because expenses paid exceeded cash collected.', []), context), true);
 });
 
 test('CORS preflight allows same-host or explicitly configured origins and rejects untrusted origins', async () => {
