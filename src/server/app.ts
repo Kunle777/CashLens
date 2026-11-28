@@ -8,6 +8,10 @@ import {
   getGeminiClient,
   getGeminiConfig,
   isGeminiApiKeyConfigured,
+  createChatMessageConfig,
+  parseValidatedGeminiJson,
+  isAnalystStructuredAnswer,
+  isRawExtractedEntryPayload,
 } from './geminiClient.ts';
 import {
   buildQuestionFinancialContext,
@@ -472,13 +476,9 @@ export function createApiApp(): express.Express {
         : [];
 
       const cfg = getGeminiConfig();
-      const { result: response } = await executeGeminiWithFallback(
+      const { result: structured } = await executeGeminiWithFallback(
         (modelName, signal) => {
-          const chat = ai.chats.create({
-            model: modelName,
-            history: sanitizedHistory,
-            config: {
-              abortSignal: signal,
+          const chatConfig = createChatMessageConfig({
               systemInstruction,
               responseMimeType: 'application/json',
               ...(supportsThinkingLevel(modelName)
@@ -545,24 +545,25 @@ export function createApiApp(): express.Express {
                 ],
               },
             },
+            signal
+          );
+          const chat = ai.chats.create({
+            model: modelName,
+            history: sanitizedHistory,
+            config: chatConfig,
           });
 
           return chat.sendMessage({
             message: question.trim(),
-            config: { abortSignal: signal },
-          });
+            config: chatConfig,
+          }).then((response) =>
+            parseValidatedGeminiJson<AnalystStructuredAnswer>(response.text, isAnalystStructuredAnswer)
+          );
         },
         cfg,
         { operation: 'analyst' }
       );
 
-      const rawJson = (response.text ?? '').trim();
-      if (!rawJson) {
-        res.status(502).json({ error: 'Empty response received from AI Analyst.' });
-        return;
-      }
-
-      const structured = JSON.parse(rawJson) as AnalystStructuredAnswer;
       const answer = formatStructuredAnswerText(structured);
 
       res.json({
@@ -646,13 +647,9 @@ export function createApiApp(): express.Express {
         : [];
 
       const cfg = getGeminiConfig();
-      const { result: response } = await executeGeminiWithFallback(
+      const { result: rawParsed } = await executeGeminiWithFallback(
         (modelName, signal) => {
-          const chat = ai.chats.create({
-            model: modelName,
-            history: sanitizedHistory,
-            config: {
-              abortSignal: signal,
+          const chatConfig = createChatMessageConfig({
               systemInstruction,
               responseMimeType: 'application/json',
               ...(supportsThinkingLevel(modelName)
@@ -752,24 +749,24 @@ export function createApiApp(): express.Express {
                 ],
               },
             },
+            signal
+          );
+          const chat = ai.chats.create({
+            model: modelName,
+            history: sanitizedHistory,
+            config: chatConfig,
           });
 
           return chat.sendMessage({
             message: message.trim(),
-            config: { abortSignal: signal },
-          });
+            config: chatConfig,
+          }).then((response) =>
+            parseValidatedGeminiJson<RawExtractedEntryPayload>(response.text, isRawExtractedEntryPayload)
+          );
         },
         cfg,
         { operation: 'extract-entry' }
       );
-
-      const rawJson = (response.text ?? '').trim();
-      if (!rawJson) {
-        res.status(502).json({ error: 'Empty extraction response received from AI.' });
-        return;
-      }
-
-      const rawParsed = JSON.parse(rawJson) as RawExtractedEntryPayload;
       const result = normalizeAndValidateExtractedEntry(rawParsed, ledger, referenceToday, message.trim());
       res.json(result);
     } catch (err) {

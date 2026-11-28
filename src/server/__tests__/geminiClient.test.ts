@@ -3,14 +3,154 @@ import assert from 'node:assert/strict';
 import {
   classifyGeminiError,
   computeBackoffDelayMs,
+  createChatMessageConfig,
   DEFAULT_FALLBACK_MODEL,
   DEFAULT_GEMINI_MODEL,
   executeGeminiWithFallback,
   executeWithRetry,
   GeminiExecutionError,
+  GeminiStructuredResponseError,
   getGeminiConfig,
+  isAnalystStructuredAnswer,
+  isRawExtractedEntryPayload,
   isGeminiApiKeyConfigured,
+  parseValidatedGeminiJson,
 } from '../geminiClient';
+
+test('chat message config preserves system instruction and uses SDK JSON schema output config', () => {
+  const controller = new AbortController();
+  const responseSchema = {
+    type: 'OBJECT' as const,
+    properties: { answer: { type: 'STRING' as const } },
+    required: ['answer'],
+  };
+  const chatConfig = createChatMessageConfig(
+    {
+      systemInstruction: 'Answer using the required response schema.',
+      responseMimeType: 'application/json',
+      responseSchema,
+    },
+    controller.signal
+  );
+
+  assert.equal(chatConfig.systemInstruction, 'Answer using the required response schema.');
+  assert.deepEqual(chatConfig.responseJsonSchema, {
+    type: 'object',
+    properties: { answer: { type: 'string' } },
+    required: ['answer'],
+  });
+  assert.equal(chatConfig.responseMimeType, 'application/json');
+  assert.equal(chatConfig.responseSchema, undefined);
+  assert.equal(chatConfig.abortSignal, controller.signal);
+});
+
+const validAnalystAnswer = {
+  directAnswer: 'Cash received was greater than cash paid.',
+  relevantFigures: [{ label: 'Net movement', value: 'NGN 20', basis: 'Ledger total' }],
+  explanation: 'Based on recorded transactions.',
+  evidenceTransactions: [],
+  missingInfoOrAssumptions: 'None',
+  practicalNextConsideration: 'Review upcoming bills.',
+};
+
+test('structured Gemini parser accepts valid JSON', () => {
+  assert.deepEqual(
+    parseValidatedGeminiJson(JSON.stringify(validAnalystAnswer), isAnalystStructuredAnswer),
+    validAnalystAnswer
+  );
+});
+
+test('structured Gemini parser accepts a complete Markdown-fenced JSON response', () => {
+  assert.deepEqual(
+    parseValidatedGeminiJson(`\`\`\`json\n${JSON.stringify(validAnalystAnswer)}\n\`\`\``, isAnalystStructuredAnswer),
+    validAnalystAnswer
+  );
+});
+
+test('ordinary prose beginning with "This is a" is rejected without extracting embedded JSON', () => {
+  assert.throws(
+    () => parseValidatedGeminiJson(`This is a response: ${JSON.stringify(validAnalystAnswer)}`, isAnalystStructuredAnswer),
+    GeminiStructuredResponseError
+  );
+});
+
+test('truncated structured JSON is rejected as a controlled response error', () => {
+  assert.throws(
+    () => parseValidatedGeminiJson('{"directAnswer":"unfinished"', isAnalystStructuredAnswer),
+    (error: unknown) => error instanceof GeminiStructuredResponseError && error.reason === 'invalid_json'
+  );
+});
+
+test('empty model response is rejected as a controlled response error', () => {
+  assert.throws(
+    () => parseValidatedGeminiJson('  ', isAnalystStructuredAnswer),
+    (error: unknown) => error instanceof GeminiStructuredResponseError && error.reason === 'empty'
+  );
+});
+
+test('missing required fields and incorrect field types are rejected before answer construction', () => {
+  const { practicalNextConsideration: _omitted, ...missingField } = validAnalystAnswer;
+  assert.throws(() => parseValidatedGeminiJson(JSON.stringify(missingField), isAnalystStructuredAnswer), GeminiStructuredResponseError);
+
+  const wrongType = { ...validAnalystAnswer, relevantFigures: 'NGN 20' };
+  assert.throws(() => parseValidatedGeminiJson(JSON.stringify(wrongType), isAnalystStructuredAnswer), GeminiStructuredResponseError);
+});
+
+test('conversational extraction validates required fields and rejects incorrect numeric/type fields', () => {
+  const validEntry = {
+    recordKind: 'transaction', type: 'income', date: '2026-11-28', dueDate: '', amount: 250,
+    counterparty: 'Ade Stores', category: 'Sales', description: 'Goods sold',
+    paymentMethod: 'Cash', account: 'Cash', reference: '', notes: '', linkedInvoiceId: '',
+    isAmbiguous: false, missingFields: [], clarificationQuestion: '', classificationReason: 'Completed receipt.',
+  };
+  assert.deepEqual(
+    parseValidatedGeminiJson(JSON.stringify(validEntry), isRawExtractedEntryPayload),
+    validEntry
+  );
+  assert.throws(
+    () => parseValidatedGeminiJson(JSON.stringify({ ...validEntry, amount: '250' }), isRawExtractedEntryPayload),
+    GeminiStructuredResponseError
+  );
+  const { classificationReason: _omitted, ...missingField } = validEntry;
+  assert.throws(
+    () => parseValidatedGeminiJson(JSON.stringify(missingField), isRawExtractedEntryPayload),
+    GeminiStructuredResponseError
+  );
+});
+
+test('malformed primary response falls back to a valid response using the same schema validator', async () => {
+  const models: string[] = [];
+  const execution = await executeGeminiWithFallback(
+    async (model) => {
+      models.push(model);
+      const text = model === DEFAULT_GEMINI_MODEL ? 'This is a plain text response.' : JSON.stringify(validAnalystAnswer);
+      return parseValidatedGeminiJson(text, isAnalystStructuredAnswer);
+    },
+    { ...getGeminiConfig({}), maxRetries: 0 },
+    { operation: 'analyst', logger: { info: () => {}, warn: () => {}, error: () => {} } }
+  );
+  assert.deepEqual(models, [DEFAULT_GEMINI_MODEL, DEFAULT_FALLBACK_MODEL]);
+  assert.equal(execution.usedFallback, true);
+  assert.deepEqual(execution.result, validAnalystAnswer);
+});
+
+test('malformed primary and fallback responses return controlled failure and never fabricate an answer', async () => {
+  const models: string[] = [];
+  await assert.rejects(
+    () => executeGeminiWithFallback(
+      async (model) => {
+        models.push(model);
+        return parseValidatedGeminiJson('This is a response without valid JSON.', isAnalystStructuredAnswer);
+      },
+      { ...getGeminiConfig({}), maxRetries: 0 },
+      { operation: 'analyst', logger: { info: () => {}, warn: () => {}, error: () => {} } }
+    ),
+    (error: unknown) => error instanceof GeminiExecutionError &&
+      error.effectiveClassified.code === 'GEMINI_INVALID_STRUCTURED_RESPONSE' &&
+      error.effectiveClassified.status === 502
+  );
+  assert.deepEqual(models, [DEFAULT_GEMINI_MODEL, DEFAULT_FALLBACK_MODEL]);
+});
 
 test('getGeminiConfig defaults to gemini-4-hydrogen with gemini-3.1-flash-lite fallback and respects overrides', () => {
   const defaults = getGeminiConfig({});
@@ -54,6 +194,12 @@ test('getGeminiConfig defaults to gemini-4-hydrogen with gemini-3.1-flash-lite f
 });
 
 test('classifyGeminiError distinguishes auth, billing, daily quota, transient 429, 503, and 404', () => {
+  const invalidStructured = classifyGeminiError(new GeminiStructuredResponseError('invalid_json'));
+  assert.equal(invalidStructured.status, 502);
+  assert.equal(invalidStructured.code, 'GEMINI_INVALID_STRUCTURED_RESPONSE');
+  assert.equal(invalidStructured.shouldTryFallback, true);
+  assert.match(invalidStructured.message, /could not be validated/i);
+
   const authErr = classifyGeminiError({ status: 403, message: 'PERMISSION_DENIED: API_KEY_INVALID' });
   assert.equal(authErr.category, 'auth');
   assert.equal(authErr.retryable, false);

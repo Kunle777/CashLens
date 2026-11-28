@@ -1,9 +1,104 @@
-import { GoogleGenAI } from '@google/genai';
+import { GoogleGenAI, type GenerateContentConfig } from '@google/genai';
 
 export const DEFAULT_GEMINI_MODEL = 'gemini-4-hydrogen';
 export const DEFAULT_FALLBACK_MODEL = 'gemini-3.1-flash-lite';
 export const DEFAULT_ATTEMPT_TIMEOUT_MS = 9500;
 export const DEFAULT_TOTAL_DEADLINE_MS = 22000;
+
+/**
+ * The GenAI chat SDK replaces its chat-level config with this per-message config.
+ * Preserve the prompt/schema while adding the per-attempt abort signal.
+ */
+export function createChatMessageConfig(
+  chatConfig: GenerateContentConfig,
+  signal: AbortSignal
+): GenerateContentConfig {
+  const config: GenerateContentConfig = { ...chatConfig, abortSignal: signal };
+  if (chatConfig.responseSchema) {
+    const normalizeSchema = (value: unknown): unknown => {
+      if (Array.isArray(value)) return value.map(normalizeSchema);
+      if (!isObject(value)) return value;
+      return Object.fromEntries(Object.entries(value).map(([key, item]) => [
+        key,
+        key === 'type' && typeof item === 'string' ? item.toLowerCase() : normalizeSchema(item),
+      ]));
+    };
+    config.responseJsonSchema = normalizeSchema(chatConfig.responseSchema);
+    config.responseMimeType = 'application/json';
+    delete config.responseSchema;
+  }
+  return config;
+}
+
+export class GeminiStructuredResponseError extends Error {
+  readonly code = 'GEMINI_INVALID_STRUCTURED_RESPONSE';
+  readonly status = 502;
+
+  constructor(readonly reason: 'empty' | 'invalid_json' | 'invalid_schema') {
+    super(`Gemini structured response rejected: ${reason}`);
+    this.name = 'GeminiStructuredResponseError';
+  }
+}
+
+function isObject(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value);
+}
+
+function hasStringFields(value: Record<string, unknown>, fields: string[]): boolean {
+  return fields.every((field) => typeof value[field] === 'string');
+}
+
+export function isAnalystStructuredAnswer(value: unknown): value is {
+  directAnswer: string;
+  relevantFigures: Array<{ label: string; value: string; basis: string }>;
+  explanation: string;
+  evidenceTransactions: Array<{ date: string; counterparty: string; amount: string; referenceOrNote: string }>;
+  missingInfoOrAssumptions: string;
+  practicalNextConsideration: string;
+} {
+  if (!isObject(value) || !hasStringFields(value, [
+    'directAnswer', 'explanation', 'missingInfoOrAssumptions', 'practicalNextConsideration',
+  ])) return false;
+  if (!(value.directAnswer as string).trim()) return false;
+  if (!Array.isArray(value.relevantFigures) || !value.relevantFigures.every((item) =>
+    isObject(item) && hasStringFields(item, ['label', 'value', 'basis'])
+  )) return false;
+  return Array.isArray(value.evidenceTransactions) && value.evidenceTransactions.every((item) =>
+    isObject(item) && hasStringFields(item, ['date', 'counterparty', 'amount', 'referenceOrNote'])
+  );
+}
+
+export function isRawExtractedEntryPayload(value: unknown): value is Record<string, unknown> {
+  if (!isObject(value)) return false;
+  if (!['transaction', 'receivable', 'payable', 'estimate'].includes(String(value.recordKind))) return false;
+  if (value.type !== 'income' && value.type !== 'expense') return false;
+  if (typeof value.amount !== 'number' || !Number.isFinite(value.amount)) return false;
+  if (typeof value.isAmbiguous !== 'boolean' || !Array.isArray(value.missingFields) ||
+    !value.missingFields.every((item) => typeof item === 'string')) return false;
+  return hasStringFields(value, [
+    'date', 'dueDate', 'counterparty', 'category', 'description', 'paymentMethod', 'account',
+    'reference', 'notes', 'clarificationQuestion', 'classificationReason',
+  ]) && typeof value.linkedInvoiceId === 'string';
+}
+
+export function parseValidatedGeminiJson<T>(
+  rawText: string | undefined,
+  validate: (value: unknown) => value is T
+): T {
+  const text = rawText?.trim() ?? '';
+  if (!text) throw new GeminiStructuredResponseError('empty');
+
+  const fenced = text.match(/^```(?:json)?\s*([\s\S]*?)\s*```$/i);
+  const jsonText = fenced ? fenced[1].trim() : text;
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(jsonText);
+  } catch {
+    throw new GeminiStructuredResponseError('invalid_json');
+  }
+  if (!validate(parsed)) throw new GeminiStructuredResponseError('invalid_schema');
+  return parsed;
+}
 
 export interface GeminiRuntimeConfig {
   defaultModel: string;
@@ -168,6 +263,16 @@ function extractErrorText(err: unknown): { status: number | null; text: string }
  * safe, actionable, non-internal messages to frontend users.
  */
 export function classifyGeminiError(err: unknown): ClassifiedGeminiError {
+  if (err instanceof GeminiStructuredResponseError) {
+    return {
+      status: err.status,
+      code: err.code,
+      category: 'upstream_error',
+      message: 'The AI response could not be validated. Please try again.',
+      retryable: false,
+      shouldTryFallback: true,
+    };
+  }
   if (err instanceof GeminiRequestTimeoutError) {
     return {
       status: 504,
