@@ -379,6 +379,7 @@ export interface AnalystMessage {
   text: string;
   structured?: AnalystStructuredAnswer;
   meta?: AnalystResponseMetadata;
+  analysisSource?: 'ai' | 'deterministic';
   timestamp: string;
 }
 

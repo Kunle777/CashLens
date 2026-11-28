@@ -259,6 +259,7 @@ export function AiAnalystPage({
   const [lastFailedQuestion, setLastFailedQuestion] = useState<string | null>(null);
   const bottomRef = useRef<HTMLDivElement>(null);
   const requestAbortRef = useRef<AbortController | null>(null);
+  const requestInFlightRef = useRef(false);
 
   const metrics = calculateFinancialMetrics(transactions, receivables, payables, settings, period);
   const cur = settings.currency;
@@ -266,6 +267,14 @@ export function AiAnalystPage({
     transactions.length === 0 && receivables.length === 0 && payables.length === 0;
 
   useEffect(() => {
+    requestAbortRef.current?.abort();
+    requestAbortRef.current = null;
+    requestInFlightRef.current = false;
+    setMessages([]);
+    setInput('');
+    setError(null);
+    setLastFailedQuestion(null);
+    setLoading(false);
     return () => {
       requestAbortRef.current?.abort();
     };
@@ -277,7 +286,7 @@ export function AiAnalystPage({
 
   async function submitQuestion(questionText: string, isRetry = false) {
     const trimmed = questionText.trim();
-    if (!trimmed || loading) return;
+    if (!trimmed || loading || requestInFlightRef.current) return;
 
     if (!isRetry && onOpenConversationalEntry && looksLikeFinancialEntryStatement(trimmed)) {
       setInput('');
@@ -302,6 +311,7 @@ export function AiAnalystPage({
     }
 
     setLoading(true);
+    requestInFlightRef.current = true;
     requestAbortRef.current?.abort();
     const controller = new AbortController();
     requestAbortRef.current = controller;
@@ -349,6 +359,7 @@ export function AiAnalystPage({
         answer: string;
         structured?: AnalystStructuredAnswer;
         meta?: AnalystResponseMetadata;
+          analysisSource?: 'ai' | 'deterministic';
       }>(res, 'AI Analyst request failed.');
 
       const modelMessage: AnalystMessage = {
@@ -357,6 +368,7 @@ export function AiAnalystPage({
         text: data.answer,
         structured: data.structured,
         meta: data.meta,
+        analysisSource: data.analysisSource || 'ai',
         timestamp: new Date().toLocaleTimeString('en-NG', { hour: '2-digit', minute: '2-digit' }),
       };
       if (!controller.signal.aborted) {
@@ -371,9 +383,10 @@ export function AiAnalystPage({
     } finally {
       if (requestAbortRef.current === controller) {
         requestAbortRef.current = null;
-      }
-      if (!controller.signal.aborted) {
-        setLoading(false);
+        requestInFlightRef.current = false;
+        if (!controller.signal.aborted) {
+          setLoading(false);
+        }
       }
     }
   }
@@ -505,6 +518,12 @@ export function AiAnalystPage({
                   </div>
                 ) : (
                   <div className="w-full rounded-xl p-4 sm:p-5 bg-[#F7F8F6]/70 border border-slate-200/90 text-slate-800">
+                    {msg.analysisSource === 'deterministic' && (
+                      <div className="mb-3 inline-flex items-center gap-1.5 rounded-full bg-blue-50 px-2.5 py-1 text-[10px] font-semibold text-blue-800 border border-blue-100">
+                        <ShieldCheck className="h-3 w-3" />
+                        System-generated financial summary · AI unavailable
+                      </div>
+                    )}
                     {msg.structured ? (
                       <StructuredAnswerView structured={msg.structured} meta={msg.meta} />
                     ) : (

@@ -123,6 +123,7 @@ export async function verifyFirebaseBearerToken(
     config?: FirebaseClientConfig;
     fetchFn?: typeof fetch;
     nowMs?: number;
+    timeoutMs?: number;
   }
 ): Promise<VerifiedFirebaseToken> {
   const config = options?.config ?? loadFirebaseConfig();
@@ -179,7 +180,7 @@ export async function verifyFirebaseBearerToken(
   }
 
   const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), 3500);
+  const timer = setTimeout(() => controller.abort(), Math.max(1, Math.min(3500, options?.timeoutMs ?? 3500)));
   try {
     const res = await fetchFn(
       `https://identitytoolkit.googleapis.com/v1/accounts:lookup?key=${encodeURIComponent(config.apiKey)}`,
@@ -398,6 +399,7 @@ function sanitizeReceivables(
     amount: Number(r?.amount ?? 0),
     amountPaid: Number(r?.amountPaid ?? 0),
     dueDate: String(r?.dueDate || '').slice(0, 32),
+    issueDate: String(r?.issueDate || '').slice(0, 32),
     status:
       r?.status === 'paid' ||
       r?.status === 'partial' ||
@@ -620,7 +622,7 @@ export async function fetchBusinessFromFirestoreRest(
 
   const pageSize = Math.max(1, Math.min(1000, Math.trunc(options.pageSize ?? DEFAULT_FIRESTORE_PAGE_SIZE)));
   const maxPages = Math.max(1, Math.min(100, Math.trunc(options.maxPages ?? MAX_FIRESTORE_COLLECTION_PAGES)));
-  const timeoutMs = Math.max(1000, Math.min(20000, Math.trunc(options.timeoutMs ?? 8500)));
+  const timeoutMs = Math.max(1, Math.min(20000, Math.trunc(options.timeoutMs ?? 8500)));
 
   const baseUrl = `https://firestore.googleapis.com/v1/projects/${encodeURIComponent(projectId)}/databases/${encodeURIComponent(firestoreDatabaseId)}/documents/businesses/${encodeURIComponent(businessId)}`;
   const headers = {
@@ -789,7 +791,8 @@ export interface RetrieveLedgerDependencies {
   fetchFirestoreBusinessFn?: (
     businessId: string,
     bearerToken: string,
-    verifiedUid: string
+    verifiedUid: string,
+    options?: { timeoutMs?: number }
   ) => Promise<ScopedBusinessLedger>;
 }
 
@@ -805,6 +808,8 @@ export async function retrieveScopedBusinessLedger(
     businessId?: string;
     authBearerToken?: string | null;
     workspacePayload?: WorkspaceSnapshotInput;
+    deadlineAtMs?: number;
+    onPhaseDuration?: (phase: 'authentication' | 'firestore', durationMs: number) => void;
   },
   deps?: RetrieveLedgerDependencies
 ): Promise<ScopedBusinessLedger> {
@@ -1000,15 +1005,27 @@ export async function retrieveScopedBusinessLedger(
     );
   }
 
-  const verifyFn = deps?.verifyTokenFn ?? ((token: string) => verifyFirebaseBearerToken(token));
+  const remainingMs = params.deadlineAtMs === undefined ? undefined : Math.max(1, params.deadlineAtMs - Date.now());
+  const verifyFn = deps?.verifyTokenFn ?? ((token: string) => verifyFirebaseBearerToken(token, {
+    timeoutMs: remainingMs === undefined ? undefined : Math.min(3500, remainingMs),
+  }));
+  const authStartedAt = Date.now();
   const verified = await verifyFn(authBearerToken);
+  params.onPhaseDuration?.('authentication', Date.now() - authStartedAt);
 
   const fetchBizFn =
     deps?.fetchFirestoreBusinessFn ??
-    ((bizId: string, token: string, uid: string) =>
-      fetchBusinessFromFirestoreRest(bizId, token, uid));
+    ((bizId: string, token: string, uid: string, options?: { timeoutMs?: number }) =>
+      fetchBusinessFromFirestoreRest(bizId, token, uid, fetch, { timeoutMs: options?.timeoutMs }));
 
-  return fetchBizFn(targetId, authBearerToken, verified.uid);
+  const firestoreBudgetMs = params.deadlineAtMs === undefined ? undefined : Math.max(1, params.deadlineAtMs - Date.now());
+  if (firestoreBudgetMs !== undefined && firestoreBudgetMs <= 1) {
+    throw new BusinessAccessError(504, 'REQUEST_DEADLINE_EXCEEDED', 'The financial data request exceeded its allowed time. Please try again.');
+  }
+  const firestoreStartedAt = Date.now();
+  const ledger = await fetchBizFn(targetId, authBearerToken, verified.uid, { timeoutMs: firestoreBudgetMs });
+  params.onPhaseDuration?.('firestore', Date.now() - firestoreStartedAt);
+  return ledger;
 }
 
 const MONTH_NAMES = [
@@ -1498,6 +1515,40 @@ export function buildQuestionFinancialContext(params: {
       computed.pendingReceivableCount === 0 &&
       computed.pendingPayableCount === 0);
   const periodHasTransactions = computed.curValidTxs.length > 0;
+  // Invoice value at issue date is the available accrual sales basis. Cash income
+  // transactions remain collections and are never added to this figure.
+  const recordedInvoiceSalesMinor = receivables.reduce((sum, invoice) => {
+    if (invoice.status === 'voided' || !isValidIsoDate(invoice.issueDate || '')) return sum;
+    if (invoice.issueDate! < periodWindow.startDate || invoice.issueDate! > periodWindow.endDate) return sum;
+    return addMinor(sum, parseToMinorUnits(invoice.amount) ?? 0);
+  }, 0);
+  const previousInvoiceSalesMinor = receivables.reduce((sum, invoice) => {
+    if (invoice.status === 'voided' || !isValidIsoDate(invoice.issueDate || '')) return sum;
+    if (invoice.issueDate! < periodWindow.previousStartDate || invoice.issueDate! > periodWindow.previousEndDate) return sum;
+    return addMinor(sum, parseToMinorUnits(invoice.amount) ?? 0);
+  }, 0);
+  const invoicesMissingIssueDateCount = receivables.filter((invoice) =>
+    invoice.status !== 'voided' && !isValidIsoDate(invoice.issueDate || '')
+  ).length;
+  const unknownDueDateReceivables = receivables.filter((invoice) => {
+    if (invoice.status === 'voided' || invoice.status === 'paid') return false;
+    const outstanding = subMinor(parseToMinorUnits(invoice.amount) ?? 0, parseToMinorUnits(invoice.amountPaid) ?? 0);
+    return outstanding > 0 && !isValidIsoDate(invoice.dueDate);
+  }).length;
+  const upcomingPayables = payables.filter((bill) => {
+    if (bill.status === 'voided' || bill.status === 'paid' || !isValidIsoDate(bill.dueDate)) return false;
+    const remaining = subMinor(parseToMinorUnits(bill.amount) ?? 0, parseToMinorUnits(bill.amountPaid) ?? 0);
+    return remaining > 0 && bill.dueDate >= refDate && bill.dueDate <= addDaysISO(refDate, 30);
+  });
+  const upcomingPayablesMinor = upcomingPayables.reduce((sum, bill) => addMinor(
+    sum,
+    subMinor(parseToMinorUnits(bill.amount) ?? 0, parseToMinorUnits(bill.amountPaid) ?? 0)
+  ), 0);
+  const payablesWithUnknownDueDateCount = payables.filter((bill) => {
+    if (bill.status === 'voided' || bill.status === 'paid') return false;
+    const remaining = subMinor(parseToMinorUnits(bill.amount) ?? 0, parseToMinorUnits(bill.amountPaid) ?? 0);
+    return remaining > 0 && !isValidIsoDate(bill.dueDate);
+  }).length;
 
   const incomeDeltaMinor = subMinor(computed.curIncomeMinor, computed.prevIncomeMinor);
   const expenseDeltaMinor = subMinor(computed.curExpenseMinor, computed.prevExpenseMinor);
@@ -1535,6 +1586,11 @@ export function buildQuestionFinancialContext(params: {
         : {}),
       openingCashAtPeriodStart: formatMinorCurrency(computed.openingAtWindowStartMinor, cur),
       totalIncomeReceivedInPeriod: formatMinorCurrency(computed.curIncomeMinor, cur),
+      recordedInvoiceSalesInPeriod: invoicesMissingIssueDateCount > 0
+        ? `Unavailable (${invoicesMissingIssueDateCount} invoice(s) missing a valid issue date)`
+        : formatMinorCurrency(recordedInvoiceSalesMinor, cur),
+      invoicesMissingIssueDateCount,
+      invoiceSalesBasis: 'Issued receivable invoices with a valid issue date; excludes voided invoices. Cash income without an invoice is not classified as sales.',
       totalExpensesPaidInPeriod: formatMinorCurrency(computed.curExpenseMinor, cur),
       netCashMovementInPeriod: `${computed.netMovementMinor >= 0 ? '+' : ''}${formatMinorCurrency(computed.netMovementMinor, cur)}`,
       closingCashAtPeriodEnd: formatMinorCurrency(computed.closingAtWindowEndMinor, cur),
@@ -1546,8 +1602,12 @@ export function buildQuestionFinancialContext(params: {
       validOutflowCount: computed.curOutflowCount,
       outstandingReceivablesTotal: formatMinorCurrency(computed.outstandingReceivablesMinor, cur),
       overdueReceivablesTotal: formatMinorCurrency(computed.overdueReceivablesMinor, cur),
+      receivablesWithUnknownDueDateCount: unknownDueDateReceivables,
       openReceivablesCount: computed.pendingReceivableCount,
       outstandingPayablesTotal: formatMinorCurrency(computed.outstandingPayablesMinor, cur),
+      upcomingPayablesWithin30Days: formatMinorCurrency(upcomingPayablesMinor, cur),
+      upcomingPayablesWithin30DaysCount: upcomingPayables.length,
+      payablesWithUnknownDueDateCount,
       openPayablesCount: computed.pendingPayableCount,
     },
     accountingGuardrails: {
@@ -1571,6 +1631,10 @@ export function buildQuestionFinancialContext(params: {
       previousIncome: formatMinorCurrency(computed.prevIncomeMinor, cur),
       incomeDelta: `${incomeDeltaMinor >= 0 ? '+' : ''}${formatMinorCurrency(incomeDeltaMinor, cur)}`,
       incomeDeltaPct: pctChange(computed.curIncomeMinor, computed.prevIncomeMinor),
+      recordedInvoiceSalesCurrent: invoicesMissingIssueDateCount > 0 ? 'Unavailable' : formatMinorCurrency(recordedInvoiceSalesMinor, cur),
+      recordedInvoiceSalesPrevious: invoicesMissingIssueDateCount > 0 ? 'Unavailable' : formatMinorCurrency(previousInvoiceSalesMinor, cur),
+      recordedInvoiceSalesDelta: invoicesMissingIssueDateCount > 0 ? 'Unavailable' : `${subMinor(recordedInvoiceSalesMinor, previousInvoiceSalesMinor) >= 0 ? '+' : ''}${formatMinorCurrency(subMinor(recordedInvoiceSalesMinor, previousInvoiceSalesMinor), cur)}`,
+      recordedInvoiceSalesDeltaPct: invoicesMissingIssueDateCount > 0 ? null : pctChange(recordedInvoiceSalesMinor, previousInvoiceSalesMinor),
       currentExpenses: formatMinorCurrency(computed.curExpenseMinor, cur),
       previousExpenses: formatMinorCurrency(computed.prevExpenseMinor, cur),
       expenseDelta: `${expenseDeltaMinor >= 0 ? '+' : ''}${formatMinorCurrency(expenseDeltaMinor, cur)}`,
@@ -1604,7 +1668,8 @@ export function buildQuestionFinancialContext(params: {
     scopedContext.expenseBreakdownAndEvidence = {
       supplierAndInventoryPaymentsTotal: formatMinorCurrency(supplierPaidMinor, cur),
       supplierAndInventoryPaymentCount: supplierOutflows.length,
-      largestExpenseTransactionsInPeriod: expenseTxs.slice(0, 15).map((item) => ({
+      omittedExpenseEvidenceCount: Math.max(0, expenseTxs.length - 12),
+      largestExpenseTransactionsInPeriod: expenseTxs.slice(0, 12).map((item) => ({
         date: item.tx.date,
         counterparty: item.tx.counterparty,
         category: item.tx.category,
@@ -1624,6 +1689,7 @@ export function buildQuestionFinancialContext(params: {
       .sort((a, b) => b.amountMinor - a.amountMinor);
 
     scopedContext.incomeBreakdownAndEvidence = {
+      omittedIncomeEvidenceCount: Math.max(0, incomeTxs.length - 10),
       largestIncomeTransactionsInPeriod: incomeTxs.slice(0, 10).map((item) => ({
         date: item.tx.date,
         counterparty: item.tx.counterparty,
@@ -1654,6 +1720,7 @@ export function buildQuestionFinancialContext(params: {
       exclusionReason: item.exclusionReason,
       inResolvedPeriod: item.inCurrentWindow,
     }));
+    scopedContext.excludedTransactionsOmittedCount = Math.max(0, computed.excludedItems.length - 10);
   }
 
   if (focus.receivables) {
@@ -1684,7 +1751,12 @@ export function buildQuestionFinancialContext(params: {
       .sort((a, b) => b.remainingMinor - a.remainingMinor)
       .map(({ remainingMinor: _rm, ...rest }) => rest);
 
-    scopedContext.openCustomerReceivables = openReceivables;
+    scopedContext.openCustomerReceivables = openReceivables.slice(0, 12).map((item) => ({
+      ...item,
+      dueDateStatus: !isValidIsoDate(item.dueDate) ? 'unknown' :
+        item.dueDate < refDate ? 'overdue' : item.dueDate === refDate ? 'due_today' : 'not_yet_due',
+    }));
+    scopedContext.openCustomerReceivablesOmittedCount = Math.max(0, openReceivables.length - 12);
   }
 
   if (focus.payables) {
@@ -1711,7 +1783,12 @@ export function buildQuestionFinancialContext(params: {
         };
       });
 
-    scopedContext.openSupplierPayables = openPayables;
+    scopedContext.openSupplierPayables = openPayables.slice(0, 12).map((item) => ({
+      ...item,
+      dueDateStatus: !isValidIsoDate(item.dueDate) ? 'unknown' :
+        item.dueDate < refDate ? 'overdue' : item.dueDate === refDate ? 'due_today' : 'not_yet_due',
+    }));
+    scopedContext.openSupplierPayablesOmittedCount = Math.max(0, openPayables.length - 12);
   }
 
   if (focus.anomaliesAndAttention) {
@@ -1723,12 +1800,13 @@ export function buildQuestionFinancialContext(params: {
       periodWindow.standardPeriod || selectedPeriod,
       refDate
     );
-    scopedContext.anomaliesRequiringReview = anomalies.map((a) => ({
+    scopedContext.anomaliesRequiringReview = anomalies.slice(0, 10).map((a) => ({
       kind: a.kind,
       title: a.title,
       detail: a.detail,
       reviewNote: a.disclaimer,
     }));
+    scopedContext.anomaliesOmittedCount = Math.max(0, anomalies.length - 10);
   }
 
   if (focus.forecast) {

@@ -495,6 +495,8 @@ export interface RetryExecutionOptions {
   attemptTimeoutMs?: number;
   totalDeadlineMs?: number;
   deadlineAtMs?: number;
+  fallbackReserveMs?: number;
+  retryTimeouts?: boolean;
   nowFn?: () => number;
   sleepFn?: (ms: number) => Promise<void>;
   randomFn?: () => number;
@@ -555,9 +557,14 @@ export async function executeWithRetry<T>(
       throw lastErr ?? new GeminiRequestTimeoutError('Total AI request deadline exceeded.');
     }
 
+    const reserveMs = options.fallbackReserveMs ?? 0;
+    const usableBudgetMs = Math.max(0, remainingBudgetMs - reserveMs);
+    if (deadlineAtMs !== undefined && usableBudgetMs <= 50) {
+      throw lastErr ?? new GeminiRequestTimeoutError('Insufficient time remains for an AI attempt.');
+    }
     const callTimeoutMs =
       deadlineAtMs !== undefined
-        ? Math.max(1, Math.min(attemptTimeoutMs, remainingBudgetMs))
+        ? Math.max(1, Math.min(attemptTimeoutMs, usableBudgetMs))
         : attemptTimeoutMs;
 
     try {
@@ -565,6 +572,8 @@ export async function executeWithRetry<T>(
     } catch (err) {
       lastErr = err;
       const classified = classifyGeminiError(err);
+      // A timed out primary attempt yields its remaining execution window to fallback.
+      if (classified.category === 'timeout' && options.retryTimeouts === false) throw err;
       if (!classified.retryable || attempt >= maxRetries) {
         throw err;
       }
@@ -572,7 +581,7 @@ export async function executeWithRetry<T>(
       if (deadlineAtMs !== undefined) {
         const remainingAfterFailure = deadlineAtMs - nowFn();
         // Reserve at least 50ms of execution headroom after sleeping
-        if (remainingAfterFailure - delayMs <= 50) {
+        if (remainingAfterFailure - delayMs <= reserveMs + 50) {
           throw err;
         }
       }
@@ -618,8 +627,9 @@ export class GeminiExecutionError extends Error {
 }
 
 function sanitizeUpstreamDetail(err: unknown): string {
-  const { text } = extractErrorText(err);
-  return text.replace(/AIza[0-9A-Za-z_-]{20,}/g, '[REDACTED_KEY]').slice(0, 400);
+  // Upstream messages can echo request material; retain only the typed classification logs.
+  void err;
+  return 'provider details suppressed';
 }
 
 /**
@@ -641,11 +651,13 @@ export async function executeGeminiWithFallback<T>(
   const totalDeadlineMs = retryOptions.totalDeadlineMs ?? config.totalDeadlineMs;
   const attemptTimeoutMs = retryOptions.attemptTimeoutMs ?? config.attemptTimeoutMs;
   const deadlineAtMs = retryOptions.deadlineAtMs ?? nowFn() + totalDeadlineMs;
+  const fallbackReserveMs = Math.max(0, retryOptions.fallbackReserveMs ?? 0);
 
   try {
     const result = await executeWithRetry((signal) => runForModel(config.defaultModel, signal), {
       ...retryOptions,
       maxRetries: effectiveMaxRetries,
+      fallbackReserveMs,
       attemptTimeoutMs,
       deadlineAtMs,
       nowFn,
@@ -670,7 +682,7 @@ export async function executeGeminiWithFallback<T>(
       Boolean(config.fallbackModel) && config.fallbackModel !== config.defaultModel;
     const remainingBudgetMs = deadlineAtMs - nowFn();
 
-    if (!classified.shouldTryFallback || !hasDistinctFallback || remainingBudgetMs <= 50) {
+    if (!classified.shouldTryFallback || !hasDistinctFallback || remainingBudgetMs <= 100) {
       logger.warn(
         `[Gemini] Primary model failed without fallback (${operation}): model="${config.defaultModel}", code=${classified.code}, category=${classified.category}, status=${classified.status}, remainingMs=${remainingBudgetMs}, detail="${primaryFailure.upstreamDetail}".`
       );
@@ -685,6 +697,8 @@ export async function executeGeminiWithFallback<T>(
       // Fallback model runs with at most 1 transient retry within the remaining shared deadline
       const result = await executeWithRetry((signal) => runForModel(config.fallbackModel, signal), {
         ...retryOptions,
+        fallbackReserveMs: 0,
+        retryTimeouts: true,
         maxRetries: Math.min(1, effectiveMaxRetries),
         attemptTimeoutMs: Math.min(attemptTimeoutMs, remainingBudgetMs),
         deadlineAtMs,

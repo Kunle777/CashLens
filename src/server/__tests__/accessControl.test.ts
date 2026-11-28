@@ -421,6 +421,28 @@ test('retrieveScopedBusinessLedger serves verified owner Firestore scope and ign
   assert.equal(ledger.business.openingCashBalance, 500000);
 });
 
+test('ledger retrieval passes the route deadline remainder to Firestore after authentication', async () => {
+  let firestoreBudget = 0;
+  await assert.rejects(() => retrieveScopedBusinessLedger(
+    {
+      businessId: 'biz-deadline-123',
+      authBearerToken: 'verified-token',
+      deadlineAtMs: Date.now() + 250,
+    },
+    {
+      verifyTokenFn: async () => {
+        await new Promise((resolve) => setTimeout(resolve, 25));
+        return { uid: 'uid-owner-123', emailVerified: true };
+      },
+      fetchFirestoreBusinessFn: async (_businessId, _token, _uid, options) => {
+        firestoreBudget = options?.timeoutMs ?? 0;
+        throw new BusinessAccessError(503, 'TEST_STOP', 'stop after observing deadline budget');
+      },
+    }
+  ));
+  assert.ok(firestoreBudget > 0 && firestoreBudget < 250, `expected reduced deadline budget, received ${firestoreBudget}`);
+});
+
 test('traceability storage never writes registered business upload or reconciliation metadata to localStorage', () => {
   const store = new Map<string, string>();
   const prevWindow = (globalThis as { window?: unknown }).window;

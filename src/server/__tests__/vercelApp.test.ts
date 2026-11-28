@@ -3,7 +3,7 @@ import fs from 'node:fs';
 import http from 'node:http';
 import path from 'node:path';
 import test from 'node:test';
-import { createApiApp } from '../app.ts';
+import { createApiApp, isAnalystResponseGrounded } from '../app.ts';
 
 async function withTestServer(
   fn: (baseUrl: string) => Promise<void>
@@ -44,6 +44,43 @@ test('Vercel serverless Express app serves /api/health JSON without HTML or wild
     assert.ok(body.configuredModel.startsWith('gemini-'));
     assert.ok(body.fallbackModel.startsWith('gemini-'));
   });
+});
+
+test('AI Analyst returns an authorized deterministic financial summary when Gemini is unavailable', async () => {
+  const previousKey = process.env.GEMINI_API_KEY;
+  delete process.env.GEMINI_API_KEY;
+  try {
+    await withTestServer(async (baseUrl) => {
+      const response = await fetch(`${baseUrl}/api/ai/analyst`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ businessId: 'demo-zaria-wholesale', selectedPeriod: '30d', question: 'How much cash did I collect?' }),
+      });
+      assert.equal(response.status, 200);
+      const body = await response.json() as { analysisSource: string; answer: string; structured: { directAnswer: string } };
+      assert.equal(body.analysisSource, 'deterministic');
+      assert.match(body.answer, /CashLens recorded invoice sales/);
+      assert.match(body.structured.directAnswer, /cash/);
+    });
+  } finally {
+    if (previousKey === undefined) delete process.env.GEMINI_API_KEY;
+    else process.env.GEMINI_API_KEY = previousKey;
+  }
+});
+
+test('Analyst grounding rejects unsupported financial values and causal claims', () => {
+  const baseAnswer = {
+    directAnswer: 'Cash expenses paid were ₦900.',
+    relevantFigures: [{ label: 'Expenses', value: '₦900', basis: 'Verified current period' }],
+    explanation: 'Recorded collections were lower than recorded expenses.',
+    evidenceTransactions: [],
+    missingInfoOrAssumptions: 'Based on authorized ledger records.',
+    practicalNextConsideration: 'Consider the figures carefully.',
+  };
+  const context = { coreCashMetrics: { totalExpensesPaidInPeriod: '₦900', totalIncomeReceivedInPeriod: '₦600' } };
+  assert.equal(isAnalystResponseGrounded(baseAnswer, context), true);
+  assert.equal(isAnalystResponseGrounded({ ...baseAnswer, directAnswer: 'Cash expenses were ₦9,000.' }, context), false);
+  assert.equal(isAnalystResponseGrounded({ ...baseAnswer, explanation: 'Customers delayed their payments because of poor service.' }, context), false);
 });
 
 test('CORS preflight allows same-host or explicitly configured origins and rejects untrusted origins', async () => {

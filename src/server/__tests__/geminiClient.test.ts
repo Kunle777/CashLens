@@ -385,6 +385,78 @@ test('executeGeminiWithFallback falls back from gemini-4-hydrogen to gemini-3.1-
   assert.ok(logs.some((l) => l.level === 'error' && l.message.includes('Fallback model failed (weekly-insight)')));
 });
 
+test('primary timeout skips retry and preserves the protected fallback execution window', async () => {
+  const calls: string[] = [];
+  const cfg = {
+    ...getGeminiConfig({}),
+    maxRetries: 2,
+    attemptTimeoutMs: 25,
+    totalDeadlineMs: 500,
+  };
+  const result = await executeGeminiWithFallback(
+    async (model) => {
+      calls.push(model);
+      if (model === cfg.defaultModel) return new Promise<string>(() => {});
+      return 'fallback-result';
+    },
+    cfg,
+    {
+      deadlineAtMs: Date.now() + 500,
+      fallbackReserveMs: 100,
+      retryTimeouts: false,
+      logger: { info: () => {}, warn: () => {}, error: () => {} },
+    }
+  );
+  assert.equal(result.result, 'fallback-result');
+  assert.deepEqual(calls, [cfg.defaultModel, cfg.fallbackModel]);
+});
+
+test('primary retries only when time remains outside the reserved fallback window', async () => {
+  let now = 1000;
+  const calls: string[] = [];
+  await assert.rejects(() => executeWithRetry(
+    async () => {
+      calls.push('primary');
+      now += 100;
+      throw new Error('503 UNAVAILABLE');
+    },
+    {
+      maxRetries: 2,
+      attemptTimeoutMs: 500,
+      deadlineAtMs: 1500,
+      fallbackReserveMs: 250,
+      nowFn: () => now,
+      baseRetryDelayMs: 100,
+      maxJitterMs: 0,
+      sleepFn: async () => { now += 100; },
+    }
+  ));
+  assert.equal(calls.length, 1);
+});
+
+test('fallback timeout is bounded and insufficient remaining time prevents another model call', async () => {
+  const cfg = { ...getGeminiConfig({}), maxRetries: 0, attemptTimeoutMs: 20, totalDeadlineMs: 500 };
+  const models: string[] = [];
+  await assert.rejects(() => executeGeminiWithFallback(
+    async (model) => {
+      models.push(model);
+      if (model === cfg.defaultModel) throw new Error('429 Too Many Requests per minute');
+      return new Promise<string>(() => {});
+    },
+    cfg,
+    { deadlineAtMs: Date.now() + 250, logger: { info: () => {}, warn: () => {}, error: () => {} } }
+  ), (error: unknown) => error instanceof GeminiExecutionError && error.fallbackFailure?.classified.category === 'timeout');
+  assert.deepEqual(models, [cfg.defaultModel, cfg.fallbackModel]);
+
+  const noBudgetModels: string[] = [];
+  await assert.rejects(() => executeGeminiWithFallback(
+    async (model) => { noBudgetModels.push(model); return 'unexpected'; },
+    cfg,
+    { deadlineAtMs: Date.now() + 30, logger: { info: () => {}, warn: () => {}, error: () => {} } }
+  ));
+  assert.deepEqual(noBudgetModels, []);
+});
+
 test('real Google 429 free_tier_requests error containing billing boilerplate triggers single fallback attempt without infinite retries', async () => {
   const realGoogle429 = {
     status: 429,

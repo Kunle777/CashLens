@@ -20,6 +20,7 @@ import {
   retrieveScopedBusinessLedger,
   type WorkspaceSnapshotInput,
 } from './financialContextService.ts';
+import { buildDeterministicAnalystAnswer, formatDeterministicAnalystAnswer } from './deterministicAnalyst.ts';
 import {
   buildExtractionPromptContext,
   normalizeAndValidateExtractedEntry,
@@ -74,7 +75,6 @@ export function sendClassifiedGeminiError(
           model: err.primaryFailure.model,
           code: err.primaryFailure.classified.code,
           category: err.primaryFailure.classified.category,
-          detail: err.primaryFailure.upstreamDetail,
         },
         ...(err.fallbackFailure
           ? {
@@ -82,7 +82,6 @@ export function sendClassifiedGeminiError(
                 model: err.fallbackFailure.model,
                 code: err.fallbackFailure.classified.code,
                 category: err.fallbackFailure.classified.category,
-                detail: err.fallbackFailure.upstreamDetail,
               },
             }
           : {}),
@@ -108,7 +107,7 @@ export function sendClassifiedGeminiError(
       status: classified.status,
       configuredModel: cfg.defaultModel,
       fallbackModel: cfg.fallbackModel,
-      detail: err instanceof Error ? err.message : String(err),
+      detail: 'internal error details suppressed',
     })
   );
   res.status(classified.status).json({
@@ -138,6 +137,31 @@ function formatStructuredAnswerText(s: AnalystStructuredAnswer): string {
     lines.push(`Next consideration: ${s.practicalNextConsideration}`);
   }
   return lines.join('\n');
+}
+
+export function isAnalystResponseGrounded(
+  answer: AnalystStructuredAnswer,
+  verifiedContext: Record<string, unknown>
+): boolean {
+  const contextText = JSON.stringify(verifiedContext);
+  const responseText = [
+    answer.directAnswer,
+    answer.explanation,
+    answer.missingInfoOrAssumptions,
+  ].join(' ');
+  const claimedMoney = responseText.match(/(?:₦|NGN\s*)-?[\d,]+(?:\.\d+)?/g) || [];
+  if (claimedMoney.some((amount) => !contextText.includes(amount.replace(/\s+/g, ' ')))) return false;
+  const claimedPercentages = responseText.match(/\b\d+(?:\.\d+)?%/g) || [];
+  if (claimedPercentages.some((percentage) => !contextText.includes(percentage))) return false;
+  if (answer.relevantFigures.some((item) => !contextText.includes(item.value))) return false;
+  if (answer.evidenceTransactions.some((item) =>
+    !contextText.includes(item.date) || !contextText.includes(item.counterparty) ||
+    !contextText.includes(item.amount) || !contextText.includes(item.referenceOrNote)
+  )) return false;
+  // The ledger supports arithmetic comparisons, but does not establish behavioral or
+  // operational causes. Use the deterministic explanation for causal assertions.
+  if (/because|caused by|driven by|result(?:ing)? from|customers? (?:delayed|stopped|increased)|suppliers? (?:raised|increased)/i.test(responseText)) return false;
+  return true;
 }
 
 function tryNormalizeOrigin(raw: string | undefined): string | null {
@@ -401,6 +425,10 @@ export function createApiApp(): express.Express {
   });
 
   app.post('/api/ai/analyst', async (req, res) => {
+    const requestStartedAt = Date.now();
+    const responseDeadlineAtMs = requestStartedAt + 25_500;
+    let deterministicFallback: { answer: AnalystStructuredAnswer; meta: import('../types/finance.ts').AnalystResponseMetadata } | null = null;
+    const dataPhaseDurations: { authenticationMs?: number; firestoreMs?: number } = {};
     try {
       const { question, history, businessId, selectedPeriod, workspace } = (req.body || {}) as {
         question?: string;
@@ -422,19 +450,62 @@ export function createApiApp(): express.Express {
       const safePeriod: ReportingPeriod =
         selectedPeriod && VALID_PERIODS.has(selectedPeriod) ? selectedPeriod : '30d';
 
+      const ledgerStartedAt = Date.now();
       const ledger = await retrieveScopedBusinessLedger({
         businessId,
         authBearerToken: extractBearerToken(req.headers.authorization),
         workspacePayload: workspace,
+        deadlineAtMs: responseDeadlineAtMs,
+        onPhaseDuration: (phase, durationMs) => {
+          if (phase === 'authentication') dataPhaseDurations.authenticationMs = durationMs;
+          else dataPhaseDurations.firestoreMs = durationMs;
+        },
       });
+      const ledgerDurationMs = Date.now() - ledgerStartedAt;
 
+      const contextStartedAt = Date.now();
       const { scopedContext, meta, insufficientData } = buildQuestionFinancialContext({
         ledger,
         question: question.trim(),
         selectedPeriod: safePeriod,
       });
+      const contextDurationMs = Date.now() - contextStartedAt;
+      const deterministic = buildDeterministicAnalystAnswer(scopedContext, question.trim());
+      deterministicFallback = { answer: deterministic, meta };
+      const deterministicResponse = () => res.json({
+        answer: formatDeterministicAnalystAnswer(deterministic),
+        structured: deterministic,
+        meta,
+        analysisSource: 'deterministic',
+      });
 
-      const ai = getGeminiClient();
+      // Vercel is configured for 30 seconds. Stop application work by 25.5 seconds,
+      // leaving 4.5 seconds for platform overhead and a 1.5-second response window
+      // inside that deadline. The existing 27-second browser timeout keeps 1.5 seconds
+      // for network delivery. Reserve 7 seconds within the model deadline for fallback.
+      // Each primary attempt is capped at 9.5 seconds; transient retries may use only
+      // time above the fallback reserve, while a timeout immediately yields to fallback.
+      const geminiDeadlineAtMs = responseDeadlineAtMs - 1_500;
+      const fallbackReserveMs = 7_000;
+      if (geminiDeadlineAtMs - Date.now() <= fallbackReserveMs + 500) {
+        console.info('[Analyst] Deterministic response: insufficient AI budget', JSON.stringify({
+          ledgerDurationMs,
+          contextDurationMs,
+          remainingRequestMs: Math.max(0, responseDeadlineAtMs - Date.now()),
+        }));
+        deterministicResponse();
+        return;
+      }
+
+      const promptStartedAt = Date.now();
+      let ai: GoogleGenAI;
+      try {
+        ai = getGeminiClient();
+      } catch {
+        console.info('[Analyst] Deterministic response: AI provider unavailable', JSON.stringify({ ledgerDurationMs, contextDurationMs, ...dataPhaseDurations }));
+        deterministicResponse();
+        return;
+      }
       const systemInstruction = [
         'You are CashLens AI Analyst, a practical financial intelligence assistant for Nigerian small and medium-sized business owners.',
         'Use conversational, concise, non-technical language suited to a busy SME owner.',
@@ -468,19 +539,32 @@ export function createApiApp(): express.Express {
                 typeof item.text === 'string' &&
                 item.text.trim().length > 0
             )
-            .slice(-8)
+            .slice(-4)
             .map((item) => ({
               role: item.role,
-              parts: [{ text: item.text.slice(0, 2000) }],
+              parts: [{ text: item.text.slice(0, 600) }],
             }))
         : [];
 
+      const promptBytes = Buffer.byteLength(systemInstruction, 'utf8');
+      console.info('[Analyst] Request prepared', JSON.stringify({
+        ledgerDurationMs,
+        ...dataPhaseDurations,
+        contextDurationMs,
+        promptPreparationMs: Date.now() - promptStartedAt,
+        promptBytes,
+        historyTurns: sanitizedHistory.length,
+        recordsEvaluated: meta.recordsEvaluated,
+      }));
+
       const cfg = getGeminiConfig();
-      const { result: structured } = await executeGeminiWithFallback(
+      const modelStartedAt = Date.now();
+      const execution = await executeGeminiWithFallback(
         (modelName, signal) => {
           const chatConfig = createChatMessageConfig({
               systemInstruction,
               responseMimeType: 'application/json',
+              maxOutputTokens: 1200,
               ...(supportsThinkingLevel(modelName)
                 ? { thinkingConfig: { thinkingLevel: ThinkingLevel.LOW } }
                 : {}),
@@ -561,17 +645,74 @@ export function createApiApp(): express.Express {
           );
         },
         cfg,
-        { operation: 'analyst' }
+        {
+          operation: 'analyst',
+          deadlineAtMs: geminiDeadlineAtMs,
+          fallbackReserveMs,
+          maxRetries: 1,
+          retryTimeouts: false,
+        }
       );
+      const modelDurationMs = Date.now() - modelStartedAt;
+      const structured = execution.result;
 
-      const answer = formatStructuredAnswerText(structured);
+      const boundedStructured: AnalystStructuredAnswer = {
+        ...structured,
+        directAnswer: structured.directAnswer.slice(0, 900),
+        explanation: structured.explanation.slice(0, 1800),
+        missingInfoOrAssumptions: structured.missingInfoOrAssumptions.slice(0, 1000),
+        practicalNextConsideration: structured.practicalNextConsideration.slice(0, 500),
+        relevantFigures: structured.relevantFigures.slice(0, 8).map((item) => ({
+          label: item.label.slice(0, 100), value: item.value.slice(0, 100), basis: item.basis.slice(0, 300),
+        })),
+        evidenceTransactions: structured.evidenceTransactions.slice(0, 10).map((item) => ({
+          date: item.date.slice(0, 40), counterparty: item.counterparty.slice(0, 120),
+          amount: item.amount.slice(0, 100), referenceOrNote: item.referenceOrNote.slice(0, 250),
+        })),
+      };
+      if (!isAnalystResponseGrounded(boundedStructured, scopedContext)) {
+        console.info('[Analyst] Deterministic response: model claims did not pass ledger grounding', JSON.stringify({
+          ledgerDurationMs,
+          contextDurationMs,
+          modelDurationMs,
+          promptBytes,
+        }));
+        deterministicResponse();
+        return;
+      }
+      console.info('[Analyst] Request completed', JSON.stringify({
+        ledgerDurationMs,
+        contextDurationMs,
+        modelDurationMs,
+        promptBytes,
+        usedFallback: execution.usedFallback,
+        recordsEvaluated: meta.recordsEvaluated,
+      }));
+      boundedStructured.practicalNextConsideration = deterministic.practicalNextConsideration;
+      const answer = formatStructuredAnswerText(boundedStructured);
 
       res.json({
         answer,
-        structured,
+        structured: boundedStructured,
         meta,
+        analysisSource: 'ai',
       });
     } catch (err) {
+      if (deterministicFallback && !(err instanceof BusinessAccessError) && !res.headersSent) {
+        const classified = classifyGeminiError(err);
+        console.warn('[Analyst] AI unavailable; returning deterministic ledger summary', JSON.stringify({
+          code: classified.code,
+          category: classified.category,
+          elapsedMs: Date.now() - requestStartedAt,
+        }));
+        res.json({
+          answer: formatDeterministicAnalystAnswer(deterministicFallback.answer),
+          structured: deterministicFallback.answer,
+          meta: deterministicFallback.meta,
+          analysisSource: 'deterministic',
+        });
+        return;
+      }
       sendClassifiedGeminiError(res, err, 'analyst');
     }
   });

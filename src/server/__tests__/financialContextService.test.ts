@@ -6,6 +6,7 @@ import {
   resolveQuestionIntentAndPeriod,
   retrieveScopedBusinessLedger,
 } from '../financialContextService';
+import { buildDeterministicAnalystAnswer } from '../deterministicAnalyst';
 
 test('resolveQuestionIntentAndPeriod detects explicit month, last month, this week, 90d, ytd, and fallback', () => {
   const oct = resolveQuestionIntentAndPeriod(
@@ -93,6 +94,75 @@ test('buildQuestionFinancialContext restricts context strictly to relevant slice
   assert.ok('expenseBreakdownAndEvidence' in cashDriverCtx.scopedContext);
   assert.ok('openCustomerReceivables' in cashDriverCtx.scopedContext);
   assert.ok('openSupplierPayables' in cashDriverCtx.scopedContext);
+});
+
+test('Analyst context separates issued invoice sales from collections and marks unknown receivable due dates', async () => {
+  const businessId = 'local-preview-analyst-quality';
+  const ledger = await retrieveScopedBusinessLedger({
+    businessId,
+    workspacePayload: {
+      business: { id: businessId, name: 'Example', currency: 'NGN', openingCashBalance: 1000, isDemo: false },
+      transactions: [
+        { id: 'cash-sale', businessId, date: '2026-11-10', amount: 250, type: 'income', category: 'Sales', status: 'valid', source: 'manual', paymentMethod: 'Cash' },
+        { id: 'invoice-settlement', businessId, date: '2026-11-15', amount: 200, type: 'income', category: 'Sales', status: 'valid', source: 'manual', paymentMethod: 'Bank Transfer', linkedInvoiceId: 'invoice-current' },
+        { id: 'transfer', businessId, date: '2026-11-11', amount: 500, type: 'income', category: 'Internal Transfer', status: 'valid', source: 'manual', paymentMethod: 'Bank Transfer', isInternalTransfer: true },
+        { id: 'voided', businessId, date: '2026-11-12', amount: 900, type: 'income', category: 'Sales', status: 'voided', source: 'manual', paymentMethod: 'Cash' },
+      ],
+      receivables: [
+        { id: 'invoice-current', businessId, customerName: 'Buyer', invoiceReference: 'INV-1', amount: 1200, amountPaid: 200, issueDate: '2026-11-09', dueDate: '2026-11-20', status: 'partial' },
+        { id: 'invoice-unknown', businessId, customerName: 'Buyer 2', invoiceReference: 'INV-2', amount: 800, amountPaid: 0, issueDate: '2026-11-10', dueDate: 'invalid', status: 'open' },
+        { id: 'invoice-today', businessId, customerName: 'Buyer 3', invoiceReference: 'INV-3', amount: 100, amountPaid: 0, issueDate: '2026-11-13', dueDate: '2026-11-28', status: 'open' },
+        { id: 'invoice-future', businessId, customerName: 'Buyer 4', invoiceReference: 'INV-4', amount: 50, amountPaid: 0, issueDate: '2026-11-14', dueDate: '2026-12-01', status: 'open' },
+      ],
+    },
+  });
+  const result = buildQuestionFinancialContext({
+    ledger,
+    question: 'Compare sales and cash collected, and show overdue receivables',
+    selectedPeriod: 'this_month',
+    referenceToday: '2026-11-28',
+  });
+  const metrics = result.scopedContext.coreCashMetrics as Record<string, unknown>;
+  assert.equal(metrics.recordedInvoiceSalesInPeriod, '₦2,150');
+  assert.equal(metrics.totalIncomeReceivedInPeriod, '₦450');
+  assert.equal(metrics.receivablesWithUnknownDueDateCount, 1);
+  const receivables = result.scopedContext.openCustomerReceivables as Array<Record<string, unknown>>;
+  assert.equal(receivables.find((item) => item.invoiceReference === 'INV-1')?.dueDateStatus, 'overdue');
+  assert.equal(receivables.find((item) => item.invoiceReference === 'INV-2')?.dueDateStatus, 'unknown');
+  assert.equal(receivables.find((item) => item.invoiceReference === 'INV-3')?.dueDateStatus, 'due_today');
+  assert.equal(receivables.find((item) => item.invoiceReference === 'INV-4')?.dueDateStatus, 'not_yet_due');
+});
+
+test('deterministic Analyst explains cash movement using verified metrics and qualifies missing data', () => {
+  const answer = buildDeterministicAnalystAnswer({
+    resolvedPeriod: { label: 'November', comparisonPeriodLabel: 'October' },
+    coreCashMetrics: {
+      recordedInvoiceSalesInPeriod: '₦1,000', totalIncomeReceivedInPeriod: '₦600',
+      totalExpensesPaidInPeriod: '₦900', netCashMovementInPeriod: '-₦300',
+      closingCashAtPeriodEnd: '₦700', outstandingReceivablesTotal: '₦800',
+      overdueReceivablesTotal: '₦400', outstandingPayablesTotal: '₦200',
+      upcomingPayablesWithin30Days: '₦100', upcomingPayablesWithin30DaysCount: 1,
+      receivablesWithUnknownDueDateCount: 1,
+      payablesWithUnknownDueDateCount: 1,
+    },
+    periodOverPeriodComparison: {
+      currentIncome: '₦600', previousIncome: '₦500', incomeDelta: '+₦100',
+      currentExpenses: '₦900', previousExpenses: '₦700', expenseDelta: '+₦200',
+      recordedInvoiceSalesDelta: '+₦100', recordedInvoiceSalesPrevious: '₦900',
+    },
+    categoryTotals: { expenseCategories: [{ category: 'Stock', totalFormatted: '₦500' }] },
+    dataCompleteness: { isComplete: false, summary: 'Some imports have not been reviewed.' },
+  }, 'Why is my cash position reducing even though sales increased?');
+  assert.match(answer.directAnswer, /invoice sales of ₦1,000/);
+  assert.match(answer.directAnswer, /collected ₦600/);
+  assert.match(answer.directAnswer, /expenses paid were ₦900/);
+  assert.match(answer.explanation, /do not establish why they occurred/);
+  assert.match(answer.explanation, /due date/);
+  assert.match(answer.explanation, /increased by ₦100/);
+  assert.match(answer.explanation, /Historical receivable balances are not available/);
+  assert.match(answer.explanation, /due within 30 days/);
+  assert.match(answer.missingInfoOrAssumptions, /System-generated/);
+  assert.doesNotMatch(answer.directAnswer + answer.explanation, /customers delayed|supplier price|because of/i);
 });
 
 test('retrieveScopedBusinessLedger handles local-preview workspaces and sanitizes invalid snapshot inputs', async () => {
