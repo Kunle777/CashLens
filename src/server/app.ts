@@ -40,7 +40,11 @@ function supportsThinkingLevel(modelName: string): boolean {
   return modelName.startsWith('gemini-3') || modelName.startsWith('gemini-4');
 }
 
-function sendClassifiedGeminiError(res: express.Response, err: unknown): void {
+export function sendClassifiedGeminiError(
+  res: express.Response,
+  err: unknown,
+  operation = 'api'
+): void {
   if (err instanceof BusinessAccessError) {
     res.status(err.status).json({
       ok: false,
@@ -53,43 +57,62 @@ function sendClassifiedGeminiError(res: express.Response, err: unknown): void {
   const cfg = getGeminiConfig();
   if (err instanceof GeminiExecutionError) {
     const classified = err.effectiveClassified;
+    console.error(
+      '[Gemini Route Error]',
+      JSON.stringify({
+        operation,
+        code: classified.code,
+        category: classified.category,
+        status: classified.status,
+        configuredModel: cfg.defaultModel,
+        fallbackModel: cfg.fallbackModel,
+        primaryAttempt: {
+          model: err.primaryFailure.model,
+          code: err.primaryFailure.classified.code,
+          category: err.primaryFailure.classified.category,
+          detail: err.primaryFailure.upstreamDetail,
+        },
+        ...(err.fallbackFailure
+          ? {
+              fallbackAttempt: {
+                model: err.fallbackFailure.model,
+                code: err.fallbackFailure.classified.code,
+                category: err.fallbackFailure.classified.category,
+                detail: err.fallbackFailure.upstreamDetail,
+              },
+            }
+          : {}),
+      })
+    );
     res.status(classified.status).json({
       ok: false,
       error: classified.message,
       code: classified.code,
       category: classified.category,
       retryable: classified.retryable,
-      configuredModel: cfg.defaultModel,
-      fallbackModel: cfg.fallbackModel,
-      primaryAttempt: {
-        model: err.primaryFailure.model,
-        code: err.primaryFailure.classified.code,
-        category: err.primaryFailure.classified.category,
-        detail: err.primaryFailure.upstreamDetail,
-      },
-      ...(err.fallbackFailure
-        ? {
-            fallbackAttempt: {
-              model: err.fallbackFailure.model,
-              code: err.fallbackFailure.classified.code,
-              category: err.fallbackFailure.classified.category,
-              detail: err.fallbackFailure.upstreamDetail,
-            },
-          }
-        : {}),
     });
     return;
   }
 
   const classified = classifyGeminiError(err);
+  console.error(
+    '[Gemini Route Error]',
+    JSON.stringify({
+      operation,
+      code: classified.code,
+      category: classified.category,
+      status: classified.status,
+      configuredModel: cfg.defaultModel,
+      fallbackModel: cfg.fallbackModel,
+      detail: err instanceof Error ? err.message : String(err),
+    })
+  );
   res.status(classified.status).json({
     ok: false,
     error: classified.message,
     code: classified.code,
     category: classified.category,
     retryable: classified.retryable,
-    configuredModel: cfg.defaultModel,
-    fallbackModel: cfg.fallbackModel,
   });
 }
 
@@ -244,13 +267,16 @@ export function createApiApp(): express.Express {
     try {
       const ai: GoogleGenAI = getGeminiClient();
       const execution = await executeGeminiWithFallback(
-        (modelName) =>
+        (modelName, signal) =>
           ai.models.generateContent({
             model: modelName,
             contents: 'Reply with exactly: OK',
-            config: supportsThinkingLevel(modelName)
-              ? { thinkingConfig: { thinkingLevel: ThinkingLevel.LOW } }
-              : undefined,
+            config: {
+              abortSignal: signal,
+              ...(supportsThinkingLevel(modelName)
+                ? { thinkingConfig: { thinkingLevel: ThinkingLevel.LOW } }
+                : {}),
+            },
           }),
         cfg,
         { operation: 'health' }
@@ -261,15 +287,11 @@ export function createApiApp(): express.Express {
         ok: true,
         status: 'ok',
         apiKeyConfigured,
-        configuredModel: execution.configuredModel,
-        fallbackModel: execution.fallbackModel,
-        activeModel: execution.modelUsed,
-        usedFallback: execution.usedFallback,
         latencyMs: Date.now() - startedAt,
         reply,
       });
     } catch (err) {
-      sendClassifiedGeminiError(res, err);
+      sendClassifiedGeminiError(res, err, 'health');
     }
   });
 
@@ -308,12 +330,13 @@ export function createApiApp(): express.Express {
 
       const prompt = `Generate a weekly executive cash-flow insight for this business using strictly the verified financial context below:\n\n${JSON.stringify(contextPayload, null, 2)}`;
 
-      const { result: response, modelUsed, usedFallback } = await executeGeminiWithFallback(
-        (modelName) =>
+      const { result: response } = await executeGeminiWithFallback(
+        (modelName, signal) =>
           ai.models.generateContent({
             model: modelName,
             contents: prompt,
             config: {
+              abortSignal: signal,
               systemInstruction,
               responseMimeType: 'application/json',
               ...(supportsThinkingLevel(modelName)
@@ -367,9 +390,9 @@ export function createApiApp(): express.Express {
 
       const rawText = (response.text ?? '{}').trim();
       const parsed = JSON.parse(rawText);
-      res.json({ insight: parsed, modelUsed, usedFallback });
+      res.json({ insight: parsed });
     } catch (err) {
-      sendClassifiedGeminiError(res, err);
+      sendClassifiedGeminiError(res, err, 'weekly-insight');
     }
   });
 
@@ -449,12 +472,13 @@ export function createApiApp(): express.Express {
         : [];
 
       const cfg = getGeminiConfig();
-      const { result: response, modelUsed, usedFallback } = await executeGeminiWithFallback(
-        (modelName) => {
+      const { result: response } = await executeGeminiWithFallback(
+        (modelName, signal) => {
           const chat = ai.chats.create({
             model: modelName,
             history: sanitizedHistory,
             config: {
+              abortSignal: signal,
               systemInstruction,
               responseMimeType: 'application/json',
               ...(supportsThinkingLevel(modelName)
@@ -525,6 +549,7 @@ export function createApiApp(): express.Express {
 
           return chat.sendMessage({
             message: question.trim(),
+            config: { abortSignal: signal },
           });
         },
         cfg,
@@ -544,11 +569,9 @@ export function createApiApp(): express.Express {
         answer,
         structured,
         meta,
-        modelUsed,
-        usedFallback,
       });
     } catch (err) {
-      sendClassifiedGeminiError(res, err);
+      sendClassifiedGeminiError(res, err, 'analyst');
     }
   });
 
@@ -623,12 +646,13 @@ export function createApiApp(): express.Express {
         : [];
 
       const cfg = getGeminiConfig();
-      const { result: response, modelUsed, usedFallback } = await executeGeminiWithFallback(
-        (modelName) => {
+      const { result: response } = await executeGeminiWithFallback(
+        (modelName, signal) => {
           const chat = ai.chats.create({
             model: modelName,
             history: sanitizedHistory,
             config: {
+              abortSignal: signal,
               systemInstruction,
               responseMimeType: 'application/json',
               ...(supportsThinkingLevel(modelName)
@@ -732,6 +756,7 @@ export function createApiApp(): express.Express {
 
           return chat.sendMessage({
             message: message.trim(),
+            config: { abortSignal: signal },
           });
         },
         cfg,
@@ -746,9 +771,9 @@ export function createApiApp(): express.Express {
 
       const rawParsed = JSON.parse(rawJson) as RawExtractedEntryPayload;
       const result = normalizeAndValidateExtractedEntry(rawParsed, ledger, referenceToday, message.trim());
-      res.json({ ...result, modelUsed, usedFallback });
+      res.json(result);
     } catch (err) {
-      sendClassifiedGeminiError(res, err);
+      sendClassifiedGeminiError(res, err, 'extract-entry');
     }
   });
 

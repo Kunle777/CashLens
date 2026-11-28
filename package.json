@@ -13,7 +13,7 @@
     "preview": "vite preview",
     "clean": "rm -rf dist server.js",
     "lint": "tsc --noEmit",
-    "test": "tsx --test src/engine/__tests__/financeEngine.test.ts src/engine/__tests__/financialAuditRegression.test.ts src/server/__tests__/financialContextService.test.ts src/server/__tests__/accessControl.test.ts src/server/__tests__/conversationalEntryService.test.ts src/server/__tests__/geminiClient.test.ts src/server/__tests__/vercelApp.test.ts src/server/__tests__/aiEvaluation.test.ts src/lib/__tests__/importReconciliation.test.ts src/lib/__tests__/apiClient.test.ts src/lib/__tests__/p0Remediation.test.ts src/lib/__tests__/landingAndAuth.test.ts"
+    "test": "tsx --test src/engine/__tests__/financeEngine.test.ts src/engine/__tests__/financialAuditRegression.test.ts src/server/__tests__/financialContextService.test.ts src/server/__tests__/accessControl.test.ts src/server/__tests__/conversationalEntryService.test.ts src/server/__tests__/geminiClient.test.ts src/server/__tests__/vercelApp.test.ts src/server/__tests__/aiEvaluation.test.ts src/server/__tests__/criticalServerReliability.test.ts src/lib/__tests__/importReconciliation.test.ts src/lib/__tests__/apiClient.test.ts src/lib/__tests__/p0Remediation.test.ts src/lib/__tests__/landingAndAuth.test.ts src/lib/__tests__/criticalReliability.test.ts"
   },
   "dependencies": {
     "@firebase/eslint-plugin-security-rules": "^0.0.2",

@@ -34,11 +34,16 @@ import {
   deleteReconciliationRecordDoc,
   deleteScenarioRecord,
   deleteTransactionRecord,
+  deleteTransactionWithLinkedInvoiceAtomic,
   formatAuthErrorMessage,
   formatFirestoreUserMessage,
+  recordPayableSettlementAtomic,
+  recordReceivableSettlementAtomic,
   sanitizeFirestoreId,
+  saveConversationalLinkedTransactionAtomic,
   saveImportBatchRecord,
   saveScenarioRecord,
+  saveTransactionWithLinkedInvoiceAtomic,
   signInWithGoogle,
   signOutUser,
   subscribeToAuth,
@@ -56,11 +61,8 @@ import {
   upsertTransactionRecord,
 } from './lib/firebase';
 import {
-  addMinor,
   generateFinancialAlerts,
   getReferenceDate,
-  minorToMajor,
-  parseToMinorUnits,
 } from './lib/finance';
 import {
   isValidLocalBlankBusiness,
@@ -77,9 +79,12 @@ import {
   type AppRoute,
 } from './lib/routing';
 import {
-  preparePayableSettlement,
-  prepareReceivableSettlement,
-  reconcileLinkedInvoiceOnTransactionChange,
+  createSettlementTransactionId,
+  executeAtomicConversationalLinkedSave,
+  executeAtomicPayableSettlement,
+  executeAtomicReceivableSettlement,
+  executeAtomicTransactionWithInvoiceSync,
+  type AtomicSettlementStore,
   type SettlementInput,
 } from './lib/settlement';
 import {
@@ -206,9 +211,18 @@ function CashLensApp() {
   const [cloudImportBatches, setCloudImportBatches] = useState<ImportedFileRecord[]>([]);
   const [cloudReconciliations, setCloudReconciliations] = useState<ReconciliationRecord[]>([]);
 
+  const localTransactionsRef = useRef<TransactionRecord[]>(localTransactions);
+  const localReceivablesRef = useRef<Receivable[]>(localReceivables);
+  const localPayablesRef = useRef<Payable[]>(localPayables);
+  localTransactionsRef.current = localTransactions;
+  localReceivablesRef.current = localReceivables;
+  localPayablesRef.current = localPayables;
+  const localMutationQueueRef = useRef<Promise<unknown>>(Promise.resolve());
+
   // Onboarding form state for empty signed-in cloud account
   const [onboardingName, setOnboardingName] = useState('');
   const [onboardingType, setOnboardingType] = useState<BusinessType>('wholesale_distribution');
+  const [onboardingOpeningBalance, setOnboardingOpeningBalance] = useState('0');
   const [creatingOnboardingBiz, setCreatingOnboardingBiz] = useState(false);
 
   const [period, setPeriod] = useState<ReportingPeriod>(() =>
@@ -684,8 +698,17 @@ function CashLensApp() {
     navigateToRoute('workspace');
   }
 
-  async function handleStartBlankWorkspace(businessType: BusinessType, businessName: string) {
+  async function handleStartBlankWorkspace(
+    businessType: BusinessType,
+    businessName: string,
+    openingCashBalance = 0
+  ) {
     setActionError(null);
+    if (!Number.isFinite(openingCashBalance) || openingCashBalance < 0) {
+      const msg = 'Opening cash balance must be zero or positive.';
+      setActionError(msg);
+      throw new Error(msg);
+    }
     const tpl = BUSINESS_TYPE_TEMPLATES[businessType];
     const cleanName = businessName.trim().slice(0, 140) || `My ${tpl.shortLabel} Business`;
     const newId = user
@@ -696,7 +719,7 @@ function CashLensApp() {
       name: cleanName,
       businessType,
       currency: 'NGN',
-      openingCashBalance: 0,
+      openingCashBalance,
       reportingPeriod: '30d',
       ownedAccounts: ['Main Bank Account', 'Cash Register'],
       lowCashThreshold: tpl.defaultLowCashThreshold,
@@ -751,48 +774,66 @@ function CashLensApp() {
     }
   }
 
-  async function applyLinkedInvoiceReconciliation(
-    prevTx: TransactionRecord | null,
-    nextTx: TransactionRecord | null
-  ) {
-    const refDate = getReferenceDate(activeTransactions);
-    const { updatedReceivables, updatedPayables } = reconcileLinkedInvoiceOnTransactionChange({
-      prevTx,
-      nextTx,
-      receivables: activeReceivables,
-      payables: activePayables,
-      referenceToday: refDate,
-    });
+  function runLocalAtomicOperation<T>(
+    operation: (ctx: {
+      store: AtomicSettlementStore;
+      transactions: TransactionRecord[];
+      receivables: Receivable[];
+      payables: Payable[];
+    }) => Promise<T>
+  ): Promise<T> {
+    const run = async (): Promise<T> => {
+      let draftTransactions = [...localTransactionsRef.current];
+      let draftReceivables = [...localReceivablesRef.current];
+      let draftPayables = [...localPayablesRef.current];
 
-    if (updatedReceivables.length === 0 && updatedPayables.length === 0) return;
+      const store: AtomicSettlementStore = {
+        async getReceivable(receivableId) {
+          return draftReceivables.find((r) => r.id === receivableId) ?? null;
+        },
+        async updateReceivable(rec) {
+          draftReceivables = draftReceivables.map((r) => (r.id === rec.id ? rec : r));
+        },
+        async getPayable(payableId) {
+          return draftPayables.find((p) => p.id === payableId) ?? null;
+        },
+        async updatePayable(pay) {
+          draftPayables = draftPayables.map((p) => (p.id === pay.id ? pay : p));
+        },
+        async getTransaction(txId) {
+          return draftTransactions.find((t) => t.id === txId) ?? null;
+        },
+        async createTransaction(tx) {
+          draftTransactions = [tx, ...draftTransactions];
+        },
+        async updateTransaction(tx) {
+          draftTransactions = draftTransactions.map((t) => (t.id === tx.id ? tx : t));
+        },
+        async deleteTransaction(txId) {
+          draftTransactions = draftTransactions.filter((t) => t.id !== txId);
+        },
+      };
 
-    if (workspaceMode === 'cloud' && user && activeCloudBusinessId) {
-      for (const rec of updatedReceivables) {
-        await upsertReceivableRecord(
-          activeCloudBusinessId,
-          user.uid,
-          { ...rec, businessId: activeCloudBusinessId },
-          false
-        );
-      }
-      for (const pay of updatedPayables) {
-        await upsertPayableRecord(
-          activeCloudBusinessId,
-          user.uid,
-          { ...pay, businessId: activeCloudBusinessId },
-          false
-        );
-      }
-    } else {
-      if (updatedReceivables.length > 0) {
-        const recMap = new Map(updatedReceivables.map((r) => [r.id, r]));
-        setLocalReceivables((prev) => prev.map((r) => recMap.get(r.id) ?? r));
-      }
-      if (updatedPayables.length > 0) {
-        const payMap = new Map(updatedPayables.map((p) => [p.id, p]));
-        setLocalPayables((prev) => prev.map((p) => payMap.get(p.id) ?? p));
-      }
-    }
+      const result = await operation({
+        store,
+        transactions: draftTransactions,
+        receivables: draftReceivables,
+        payables: draftPayables,
+      });
+
+      // Commit staged snapshots together only after atomic operation succeeds
+      localTransactionsRef.current = draftTransactions;
+      localReceivablesRef.current = draftReceivables;
+      localPayablesRef.current = draftPayables;
+      setLocalTransactions(draftTransactions);
+      setLocalReceivables(draftReceivables);
+      setLocalPayables(draftPayables);
+      return result;
+    };
+
+    const next = localMutationQueueRef.current.then(run, run);
+    localMutationQueueRef.current = next.catch(() => undefined);
+    return next;
   }
 
   async function handleSaveTransaction(tx: TransactionRecord, isNew: boolean) {
@@ -800,24 +841,47 @@ function CashLensApp() {
       const prevTx = !isNew
         ? activeTransactions.find((item) => item.id === tx.id) ?? null
         : null;
+      const needsInvoiceSync = Boolean(prevTx?.linkedInvoiceId || tx.linkedInvoiceId);
 
       if (workspaceMode === 'cloud' && user && activeCloudBusinessId) {
         const scopedTx: TransactionRecord = { ...tx, businessId: activeCloudBusinessId };
-        await upsertTransactionRecord(activeCloudBusinessId, user.uid, scopedTx, isNew);
-        if (!isNew) {
-          await applyLinkedInvoiceReconciliation(prevTx, scopedTx);
+        if (needsInvoiceSync) {
+          await saveTransactionWithLinkedInvoiceAtomic({
+            businessId: activeCloudBusinessId,
+            uid: user.uid,
+            tx: scopedTx,
+            isNew,
+            referenceToday: getReferenceDate(activeTransactions),
+            fallbackLinkedIds: prevTx?.linkedInvoiceId ? [prevTx.linkedInvoiceId] : undefined,
+          });
+        } else {
+          await upsertTransactionRecord(activeCloudBusinessId, user.uid, scopedTx, isNew);
         }
         if (selectedTransaction?.id === scopedTx.id) {
           setSelectedTransaction(scopedTx);
         }
       } else {
         const scopedTx: TransactionRecord = { ...tx, businessId: activeSettings.id };
-        setLocalTransactions((prev) => {
-          if (isNew) return [scopedTx, ...prev];
-          return prev.map((item) => (item.id === scopedTx.id ? scopedTx : item));
-        });
-        if (!isNew) {
-          await applyLinkedInvoiceReconciliation(prevTx, scopedTx);
+        if (needsInvoiceSync) {
+          await runLocalAtomicOperation(({ store, transactions }) =>
+            executeAtomicTransactionWithInvoiceSync({
+              store,
+              mode: isNew ? 'create' : 'update',
+              txId: scopedTx.id,
+              nextTx: scopedTx,
+              businessId: activeSettings.id,
+              referenceToday: getReferenceDate(transactions),
+              fallbackLinkedIds: prevTx?.linkedInvoiceId ? [prevTx.linkedInvoiceId] : undefined,
+            })
+          );
+        } else {
+          setLocalTransactions((prev) => {
+            const next = isNew
+              ? [scopedTx, ...prev]
+              : prev.map((item) => (item.id === scopedTx.id ? scopedTx : item));
+            localTransactionsRef.current = next;
+            return next;
+          });
         }
         if (selectedTransaction?.id === scopedTx.id) {
           setSelectedTransaction(scopedTx);
@@ -989,13 +1053,38 @@ function CashLensApp() {
   async function handleDeleteTransaction(txId: string) {
     try {
       const prevTx = activeTransactions.find((t) => t.id === txId) ?? null;
-      if (workspaceMode === 'cloud' && activeCloudBusinessId) {
-        await deleteTransactionRecord(activeCloudBusinessId, txId);
+      if (workspaceMode === 'cloud' && user && activeCloudBusinessId) {
+        if (prevTx?.linkedInvoiceId) {
+          await deleteTransactionWithLinkedInvoiceAtomic({
+            businessId: activeCloudBusinessId,
+            uid: user.uid,
+            txId,
+            referenceToday: getReferenceDate(activeTransactions),
+            fallbackLinkedIds: [prevTx.linkedInvoiceId],
+          });
+        } else {
+          await deleteTransactionRecord(activeCloudBusinessId, txId);
+        }
       } else {
-        setLocalTransactions((prev) => prev.filter((t) => t.id !== txId));
-      }
-      if (prevTx?.linkedInvoiceId) {
-        await applyLinkedInvoiceReconciliation(prevTx, null);
+        if (prevTx?.linkedInvoiceId) {
+          await runLocalAtomicOperation(({ store, transactions }) =>
+            executeAtomicTransactionWithInvoiceSync({
+              store,
+              mode: 'delete',
+              txId,
+              nextTx: null,
+              businessId: activeSettings.id,
+              referenceToday: getReferenceDate(transactions),
+              fallbackLinkedIds: [prevTx.linkedInvoiceId!],
+            })
+          );
+        } else {
+          setLocalTransactions((prev) => {
+            const next = prev.filter((t) => t.id !== txId);
+            localTransactionsRef.current = next;
+            return next;
+          });
+        }
       }
       if (selectedTransaction?.id === txId) {
         setSelectedTransaction(null);
@@ -1055,35 +1144,37 @@ function CashLensApp() {
   }
 
   async function handleRecordReceivablePayment(rec: Receivable, input: SettlementInput) {
-    const prepared = prepareReceivableSettlement({
-      receivable: rec,
-      input,
-      businessId: activeSettings.id,
-      ownedAccounts: activeSettings.ownedAccounts,
-      existingTransactions: activeTransactions,
-      inFlightIds: inFlightSettlementIdsRef.current,
-    });
+    if (inFlightSettlementIdsRef.current.has(rec.id)) {
+      const msg = 'A settlement for this customer invoice is already being recorded.';
+      setActionError(msg);
+      throw new Error(msg);
+    }
 
+    const txId = createSettlementTransactionId('tx-rec');
     inFlightSettlementIdsRef.current.add(rec.id);
     try {
       if (workspaceMode === 'cloud' && user && activeCloudBusinessId) {
-        await upsertReceivableRecord(
-          activeCloudBusinessId,
-          user.uid,
-          prepared.updatedReceivable,
-          false
-        );
-        await upsertTransactionRecord(
-          activeCloudBusinessId,
-          user.uid,
-          prepared.paymentTransaction,
-          true
-        );
+        await recordReceivableSettlementAtomic({
+          businessId: activeCloudBusinessId,
+          uid: user.uid,
+          receivableId: rec.id,
+          ownedAccounts: activeSettings.ownedAccounts,
+          input,
+          existingTransactions: activeTransactions,
+          transactionId: txId,
+        });
       } else {
-        setLocalReceivables((prev) =>
-          prev.map((r) => (r.id === rec.id ? prepared.updatedReceivable : r))
+        await runLocalAtomicOperation(({ store, transactions }) =>
+          executeAtomicReceivableSettlement({
+            store,
+            receivableId: rec.id,
+            businessId: activeSettings.id,
+            ownedAccounts: activeSettings.ownedAccounts,
+            input,
+            existingTransactions: transactions,
+            transactionId: txId,
+          })
         );
-        setLocalTransactions((prev) => [prepared.paymentTransaction, ...prev]);
       }
     } catch (err) {
       const msg = formatFirestoreUserMessage(err);
@@ -1095,30 +1186,37 @@ function CashLensApp() {
   }
 
   async function handleRecordPayablePayment(pay: Payable, input: SettlementInput) {
-    const prepared = preparePayableSettlement({
-      payable: pay,
-      input,
-      businessId: activeSettings.id,
-      ownedAccounts: activeSettings.ownedAccounts,
-      existingTransactions: activeTransactions,
-      inFlightIds: inFlightSettlementIdsRef.current,
-    });
+    if (inFlightSettlementIdsRef.current.has(pay.id)) {
+      const msg = 'A settlement for this supplier bill is already being recorded.';
+      setActionError(msg);
+      throw new Error(msg);
+    }
 
+    const txId = createSettlementTransactionId('tx-pay');
     inFlightSettlementIdsRef.current.add(pay.id);
     try {
       if (workspaceMode === 'cloud' && user && activeCloudBusinessId) {
-        await upsertPayableRecord(activeCloudBusinessId, user.uid, prepared.updatedPayable, false);
-        await upsertTransactionRecord(
-          activeCloudBusinessId,
-          user.uid,
-          prepared.paymentTransaction,
-          true
-        );
+        await recordPayableSettlementAtomic({
+          businessId: activeCloudBusinessId,
+          uid: user.uid,
+          payableId: pay.id,
+          ownedAccounts: activeSettings.ownedAccounts,
+          input,
+          existingTransactions: activeTransactions,
+          transactionId: txId,
+        });
       } else {
-        setLocalPayables((prev) =>
-          prev.map((p) => (p.id === pay.id ? prepared.updatedPayable : p))
+        await runLocalAtomicOperation(({ store, transactions }) =>
+          executeAtomicPayableSettlement({
+            store,
+            payableId: pay.id,
+            businessId: activeSettings.id,
+            ownedAccounts: activeSettings.ownedAccounts,
+            input,
+            existingTransactions: transactions,
+            transactionId: txId,
+          })
         );
-        setLocalTransactions((prev) => [prepared.paymentTransaction, ...prev]);
       }
     } catch (err) {
       const msg = formatFirestoreUserMessage(err);
@@ -1135,51 +1233,31 @@ function CashLensApp() {
         const tx: TransactionRecord = {
           ...payload.transaction,
           businessId: activeSettings.id,
+          linkedInvoiceId: payload.linkedInvoiceId || payload.transaction.linkedInvoiceId || null,
         };
-        await handleSaveTransaction(tx, true);
 
         if (payload.linkedInvoiceId) {
-          const payMinor = parseToMinorUnits(tx.amount) ?? 0;
-          const linkedRec = activeReceivables.find((r) => r.id === payload.linkedInvoiceId);
-          if (linkedRec && payMinor > 0) {
-            const amtMinor = parseToMinorUnits(linkedRec.amount) ?? 0;
-            const paidMinor = parseToMinorUnits(linkedRec.amountPaid) ?? 0;
-            const nextPaidMinor = Math.min(amtMinor, addMinor(paidMinor, payMinor));
-            const updatedRec: Receivable = {
-              ...linkedRec,
-              businessId: activeSettings.id,
-              amountPaid: minorToMajor(nextPaidMinor),
-              status: nextPaidMinor >= amtMinor ? 'paid' : 'partial',
-            };
-            if (workspaceMode === 'cloud' && user && activeCloudBusinessId) {
-              await upsertReceivableRecord(activeCloudBusinessId, user.uid, updatedRec, false);
-            } else {
-              setLocalReceivables((prev) =>
-                prev.map((r) => (r.id === linkedRec.id ? updatedRec : r))
-              );
-            }
+          if (workspaceMode === 'cloud' && user && activeCloudBusinessId) {
+            await saveConversationalLinkedTransactionAtomic({
+              businessId: activeCloudBusinessId,
+              uid: user.uid,
+              transaction: tx,
+              linkedInvoiceId: payload.linkedInvoiceId,
+            });
+          } else {
+            await runLocalAtomicOperation(({ store }) =>
+              executeAtomicConversationalLinkedSave({
+                store,
+                businessId: activeSettings.id,
+                transaction: tx,
+                linkedInvoiceId: payload.linkedInvoiceId!,
+              })
+            );
           }
-
-          const linkedPay = activePayables.find((p) => p.id === payload.linkedInvoiceId);
-          if (linkedPay && payMinor > 0) {
-            const amtMinor = parseToMinorUnits(linkedPay.amount) ?? 0;
-            const paidMinor = parseToMinorUnits(linkedPay.amountPaid) ?? 0;
-            const nextPaidMinor = Math.min(amtMinor, addMinor(paidMinor, payMinor));
-            const updatedPay: Payable = {
-              ...linkedPay,
-              businessId: activeSettings.id,
-              amountPaid: minorToMajor(nextPaidMinor),
-              status: nextPaidMinor >= amtMinor ? 'paid' : 'partial',
-            };
-            if (workspaceMode === 'cloud' && user && activeCloudBusinessId) {
-              await upsertPayableRecord(activeCloudBusinessId, user.uid, updatedPay, false);
-            } else {
-              setLocalPayables((prev) =>
-                prev.map((p) => (p.id === linkedPay.id ? updatedPay : p))
-              );
-            }
-          }
+        } else {
+          await handleSaveTransaction(tx, true);
         }
+
         setActiveSection('transactions');
         setSelectedTransaction(tx);
         return;
@@ -1190,7 +1268,11 @@ function CashLensApp() {
         if (workspaceMode === 'cloud' && user && activeCloudBusinessId) {
           await upsertReceivableRecord(activeCloudBusinessId, user.uid, rec, true);
         } else {
-          setLocalReceivables((prev) => [rec, ...prev]);
+          setLocalReceivables((prev) => {
+            const next = [rec, ...prev];
+            localReceivablesRef.current = next;
+            return next;
+          });
         }
         setActiveSection('cashflow');
         return;
@@ -1201,7 +1283,11 @@ function CashLensApp() {
         if (workspaceMode === 'cloud' && user && activeCloudBusinessId) {
           await upsertPayableRecord(activeCloudBusinessId, user.uid, pay, true);
         } else {
-          setLocalPayables((prev) => [pay, ...prev]);
+          setLocalPayables((prev) => {
+            const next = [pay, ...prev];
+            localPayablesRef.current = next;
+            return next;
+          });
         }
         setActiveSection('cashflow');
       }
@@ -1552,10 +1638,14 @@ function CashLensApp() {
                   const tpl = BUSINESS_TYPE_TEMPLATES[onboardingType];
                   const chosenName =
                     onboardingName.trim() || `My ${tpl.shortLabel} Business`;
+                  const parsedOpening = onboardingOpeningBalance.trim()
+                    ? Number(onboardingOpeningBalance)
+                    : 0;
                   setCreatingOnboardingBiz(true);
                   try {
-                    await handleStartBlankWorkspace(onboardingType, chosenName);
+                    await handleStartBlankWorkspace(onboardingType, chosenName, parsedOpening);
                     setOnboardingName('');
+                    setOnboardingOpeningBalance('0');
                   } catch {
                     // Handled cleanly via actionError banner
                   } finally {
@@ -1603,6 +1693,29 @@ function CashLensApp() {
                       </option>
                     ))}
                   </select>
+                </div>
+
+                <div>
+                  <label
+                    htmlFor="onboard-opening-balance"
+                    className="block text-xs font-medium text-slate-700 mb-1"
+                  >
+                    Opening Cash Balance (NGN, optional)
+                  </label>
+                  <input
+                    id="onboard-opening-balance"
+                    type="number"
+                    min={0}
+                    step="any"
+                    placeholder="0"
+                    value={onboardingOpeningBalance}
+                    onChange={(e) => setOnboardingOpeningBalance(e.target.value)}
+                    className="w-full px-3 py-2 text-sm border border-slate-200 rounded-lg font-mono tabular-nums focus:outline-none focus:ring-2 focus:ring-emerald-600"
+                  />
+                  <p className="text-[11px] text-slate-500 mt-1 leading-relaxed">
+                    Cash in bank and cash till before your first recorded transaction. Leave 0 if
+                    unsure; you can edit this later in Settings.
+                  </p>
                 </div>
 
                 <div className="pt-2 flex flex-col sm:flex-row gap-2.5">

@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import {
   Area,
   AreaChart,
@@ -37,8 +37,13 @@ import {
   generateFinancialAlerts,
 } from '../lib/finance';
 import { isLocalPreviewBusinessId, isRegisteredBusinessId } from '../data/demoBusiness';
-import { parseApiJsonResponse, resolveApiUrl } from '../lib/apiClient';
+import { isAbortError } from '../lib/apiClient';
 import { getCurrentUserIdToken } from '../lib/firebase';
+import {
+  buildWeeklyInsightFingerprint,
+  fetchWeeklyInsightDeduped,
+  getCachedWeeklyInsight,
+} from '../lib/weeklyInsightClient';
 import type {
   Business,
   MetricDerivation,
@@ -109,17 +114,43 @@ export function OverviewPage({
   const [insight, setInsight] = useState<WeeklyInsightPayload | null>(null);
   const [insightLoading, setInsightLoading] = useState(false);
   const [insightError, setInsightError] = useState<string | null>(null);
+  const [insightStale, setInsightStale] = useState(false);
+  const insightAbortRef = useRef<AbortController | null>(null);
 
-  async function fetchWeeklyInsight() {
+  const insightFingerprint = useMemo(
+    () =>
+      buildWeeklyInsightFingerprint({
+        businessId: settings.id,
+        period,
+        openingCashBalance: settings.openingCashBalance,
+        transactions,
+        receivables,
+        payables,
+      }),
+    [settings.id, settings.openingCashBalance, period, transactions, receivables, payables]
+  );
+
+  async function loadWeeklyInsight(options: { forceRefresh?: boolean; signal?: AbortSignal } = {}) {
     if (transactions.length === 0) {
       setInsight(null);
+      setInsightStale(false);
+      setInsightError(null);
       return;
     }
+
+    const controller = options.signal ? null : new AbortController();
+    if (controller) {
+      insightAbortRef.current?.abort();
+      insightAbortRef.current = controller;
+    }
+    const signal = options.signal ?? controller?.signal;
+
     setInsightLoading(true);
     setInsightError(null);
     try {
       const isRegistered = isRegisteredBusinessId(settings.id);
       const idToken = await getCurrentUserIdToken();
+      if (signal?.aborted) return;
       if (isRegistered && !idToken) {
         throw new Error('Please sign in to generate AI insights for your saved business.');
       }
@@ -139,28 +170,72 @@ export function OverviewPage({
           payables,
         };
       }
-      const res = await fetch(resolveApiUrl('/api/ai/weekly-insight'), {
-        method: 'POST',
-        credentials: 'same-origin',
+      const result = await fetchWeeklyInsightDeduped({
+        businessId: settings.id,
+        period,
+        fingerprint: insightFingerprint,
         headers,
-        body: JSON.stringify(bodyPayload),
+        bodyPayload,
+        forceRefresh: options.forceRefresh,
+        signal,
       });
-      const data = await parseApiJsonResponse<{ insight: WeeklyInsightPayload }>(
-        res,
-        'Could not generate weekly insight.'
-      );
-      setInsight(data.insight);
+      if (!signal?.aborted) {
+        setInsight(result.insight);
+        setInsightStale(false);
+      }
     } catch (err) {
+      if (isAbortError(err) || signal?.aborted) {
+        return;
+      }
       setInsightError(err instanceof Error ? err.message : 'Unable to reach AI insight service.');
     } finally {
-      setInsightLoading(false);
+      if (!signal?.aborted) {
+        setInsightLoading(false);
+      }
     }
   }
 
   useEffect(() => {
-    fetchWeeklyInsight();
+    insightAbortRef.current?.abort();
+
+    if (transactions.length === 0) {
+      setInsight(null);
+      setInsightError(null);
+      setInsightStale(false);
+      setInsightLoading(false);
+      return;
+    }
+
+    const cached = getCachedWeeklyInsight(settings.id, period, insightFingerprint);
+    if (cached) {
+      setInsight(cached.insight);
+      setInsightError(null);
+      setInsightStale(cached.isStale);
+      setInsightLoading(false);
+      return;
+    }
+
+    const controller = new AbortController();
+    void loadWeeklyInsight({ forceRefresh: false, signal: controller.signal });
+    return () => {
+      controller.abort();
+      insightAbortRef.current?.abort();
+    };
+    // Intentionally fetch at most once per business/period mount unless user clicks Refresh
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [settings.id, period, transactions.length, receivables.length, payables.length]);
+  }, [settings.id, period]);
+
+  useEffect(() => {
+    if (transactions.length === 0) {
+      setInsight(null);
+      setInsightStale(false);
+      return;
+    }
+    const cached = getCachedWeeklyInsight(settings.id, period, insightFingerprint);
+    if (cached) {
+      setInsightStale(cached.isStale);
+    }
+  }, [settings.id, period, insightFingerprint, transactions.length]);
 
   const kpiCards: Array<{
     key: MetricDerivation['key'];
@@ -542,8 +617,8 @@ export function OverviewPage({
               </div>
               <button
                 type="button"
-                onClick={fetchWeeklyInsight}
-                disabled={insightLoading}
+                onClick={() => void loadWeeklyInsight({ forceRefresh: true })}
+                disabled={insightLoading || transactions.length === 0}
                 className="inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-medium text-slate-600 hover:text-[#0F1E36] bg-[#F7F8F6] border border-slate-200 rounded-lg hover:bg-slate-100 transition-colors disabled:opacity-50 whitespace-nowrap shrink-0"
               >
                 <RefreshCw className={`w-3.5 h-3.5 ${insightLoading ? 'animate-spin' : ''}`} />
@@ -574,6 +649,18 @@ export function OverviewPage({
 
             {!insightLoading && !insightError && insight && (
               <div className="mt-4 space-y-4">
+                {insightStale && (
+                  <div className="px-3 py-2 rounded-lg bg-amber-50/80 border border-amber-200/80 text-[11px] text-amber-900 flex items-center justify-between gap-2">
+                    <span>Ledger records changed after this briefing was generated.</span>
+                    <button
+                      type="button"
+                      onClick={() => void loadWeeklyInsight({ forceRefresh: true })}
+                      className="font-semibold text-[#0F294A] hover:underline whitespace-nowrap shrink-0"
+                    >
+                      Refresh briefing
+                    </button>
+                  </div>
+                )}
                 <div>
                   <h3 className="text-sm font-semibold text-[#0F1E36] leading-snug">
                     {insight.headline}

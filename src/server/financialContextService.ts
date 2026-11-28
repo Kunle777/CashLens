@@ -328,12 +328,24 @@ function sanitizeBusiness(raw: Partial<Business> | undefined, fallbackId: string
   };
 }
 
+export const DEFAULT_FIRESTORE_PAGE_SIZE = 300;
+export const MAX_FIRESTORE_COLLECTION_PAGES = 25;
+export const MAX_CLIENT_SNAPSHOT_RECORDS = 10000;
+
 function sanitizeTransactions(
   rawList: Array<Partial<Transaction>> | undefined,
-  businessId: string
+  businessId: string,
+  maxItems = MAX_CLIENT_SNAPSHOT_RECORDS
 ): Transaction[] {
   if (!Array.isArray(rawList)) return [];
-  return rawList.slice(0, 1500).map((t, idx) => ({
+  if (rawList.length > maxItems) {
+    throw new BusinessAccessError(
+      400,
+      'LEDGER_SIZE_LIMIT_EXCEEDED',
+      `Transaction snapshot exceeds the maximum supported limit (${maxItems} records).`
+    );
+  }
+  return rawList.map((t, idx) => ({
     id: String(t?.id || `tx-${idx}`).slice(0, 120),
     businessId,
     date: String(t?.date || '').slice(0, 32),
@@ -364,10 +376,18 @@ function sanitizeTransactions(
 
 function sanitizeReceivables(
   rawList: Array<Partial<Receivable>> | undefined,
-  businessId: string
+  businessId: string,
+  maxItems = MAX_CLIENT_SNAPSHOT_RECORDS
 ): Receivable[] {
   if (!Array.isArray(rawList)) return [];
-  return rawList.slice(0, 500).map((r, idx) => ({
+  if (rawList.length > maxItems) {
+    throw new BusinessAccessError(
+      400,
+      'LEDGER_SIZE_LIMIT_EXCEEDED',
+      `Receivables snapshot exceeds the maximum supported limit (${maxItems} records).`
+    );
+  }
+  return rawList.map((r, idx) => ({
     id: String(r?.id || `rec-${idx}`).slice(0, 120),
     businessId,
     customerName: String(r?.customerName || 'Unknown Customer').slice(
@@ -391,10 +411,18 @@ function sanitizeReceivables(
 
 function sanitizePayables(
   rawList: Array<Partial<Payable>> | undefined,
-  businessId: string
+  businessId: string,
+  maxItems = MAX_CLIENT_SNAPSHOT_RECORDS
 ): Payable[] {
   if (!Array.isArray(rawList)) return [];
-  return rawList.slice(0, 500).map((p, idx) => ({
+  if (rawList.length > maxItems) {
+    throw new BusinessAccessError(
+      400,
+      'LEDGER_SIZE_LIMIT_EXCEEDED',
+      `Payables snapshot exceeds the maximum supported limit (${maxItems} records).`
+    );
+  }
+  return rawList.map((p, idx) => ({
     id: String(p?.id || `pay-${idx}`).slice(0, 120),
     businessId,
     supplierName: String(p?.supplierName || 'Unknown Supplier').slice(
@@ -449,11 +477,134 @@ function decodeFirestoreFields(fields: Record<string, FirestoreValue> | undefine
   return out;
 }
 
+export interface FetchFirestoreRestOptions {
+  pageSize?: number;
+  maxPages?: number;
+  timeoutMs?: number;
+}
+
+async function fetchAllFirestoreCollectionPages(params: {
+  baseUrl: string;
+  collectionName: 'transactions' | 'receivables' | 'payables';
+  businessId: string;
+  verifiedUid: string;
+  headers: Record<string, string>;
+  signal: AbortSignal;
+  fetchFn: typeof fetch;
+  pageSize: number;
+  maxPages: number;
+}): Promise<Record<string, unknown>[]> {
+  const {
+    baseUrl,
+    collectionName,
+    businessId,
+    verifiedUid,
+    headers,
+    signal,
+    fetchFn,
+    pageSize,
+    maxPages,
+  } = params;
+
+  const records: Record<string, unknown>[] = [];
+  const seenDocIds = new Set<string>();
+  const seenPageTokens = new Set<string>();
+  let nextPageToken: string | undefined;
+
+  for (let page = 1; page <= maxPages; page += 1) {
+    const queryParams = new URLSearchParams({ pageSize: String(pageSize) });
+    if (nextPageToken) {
+      queryParams.set('pageToken', nextPageToken);
+    }
+
+    const res = await fetchFn(`${baseUrl}/${collectionName}?${queryParams.toString()}`, {
+      headers,
+      signal,
+    });
+
+    if (res.status === 401) {
+      throw new BusinessAccessError(
+        401,
+        'INVALID_AUTH_TOKEN',
+        'Authentication expired or invalid. Please sign in again.'
+      );
+    }
+    if (res.status === 403) {
+      throw new BusinessAccessError(
+        403,
+        'BUSINESS_ACCESS_DENIED',
+        'You do not have permission to read financial records for this business.'
+      );
+    }
+    if (!res.ok) {
+      throw new BusinessAccessError(
+        503,
+        'FIRESTORE_UNAVAILABLE',
+        `Unable to load complete ${collectionName} records for this business.`
+      );
+    }
+
+    const data = (await res.json()) as {
+      documents?: Array<{ name?: string; fields?: Record<string, FirestoreValue> }>;
+      nextPageToken?: string;
+    };
+
+    for (const d of data.documents || []) {
+      const docIdFromName = d.name ? d.name.split('/').pop() : undefined;
+      const decoded = {
+        id: docIdFromName,
+        ...decodeFirestoreFields(d.fields),
+      } as Record<string, unknown>;
+
+      const canonicalId = typeof decoded.id === 'string' && decoded.id ? decoded.id : docIdFromName;
+      if (canonicalId) {
+        if (seenDocIds.has(canonicalId)) continue;
+        seenDocIds.add(canonicalId);
+      }
+
+      if (decoded.businessId && decoded.businessId !== businessId) continue;
+      if (decoded.ownerId && decoded.ownerId !== verifiedUid) continue;
+      if (decoded.source === 'demo') continue;
+      records.push(decoded);
+    }
+
+    const incomingToken =
+      typeof data.nextPageToken === 'string' && data.nextPageToken.trim()
+        ? data.nextPageToken.trim()
+        : undefined;
+
+    if (!incomingToken) {
+      return records;
+    }
+
+    if (seenPageTokens.has(incomingToken)) {
+      throw new BusinessAccessError(
+        503,
+        'FIRESTORE_PAGINATION_ERROR',
+        `Detected repeated pagination cursor while reading ${collectionName}.`
+      );
+    }
+    if (page >= maxPages) {
+      throw new BusinessAccessError(
+        503,
+        'FIRESTORE_PAGINATION_LIMIT_EXCEEDED',
+        `Business ${collectionName} exceed the maximum safe pagination limit (${maxPages} pages).`
+      );
+    }
+
+    seenPageTokens.add(incomingToken);
+    nextPageToken = incomingToken;
+  }
+
+  return records;
+}
+
 export async function fetchBusinessFromFirestoreRest(
   businessId: string,
   bearerToken: string,
   verifiedUid: string,
-  fetchFn: typeof fetch = fetch
+  fetchFn: typeof fetch = fetch,
+  options: FetchFirestoreRestOptions = {}
 ): Promise<ScopedBusinessLedger> {
   if (!BLUEPRINT_LIMITS.ID_PATTERN.test(businessId)) {
     throw new BusinessAccessError(400, 'INVALID_BUSINESS_ID', 'Invalid business workspace identifier.');
@@ -467,13 +618,17 @@ export async function fetchBusinessFromFirestoreRest(
     );
   }
 
+  const pageSize = Math.max(1, Math.min(1000, Math.trunc(options.pageSize ?? DEFAULT_FIRESTORE_PAGE_SIZE)));
+  const maxPages = Math.max(1, Math.min(100, Math.trunc(options.maxPages ?? MAX_FIRESTORE_COLLECTION_PAGES)));
+  const timeoutMs = Math.max(1000, Math.min(20000, Math.trunc(options.timeoutMs ?? 8500)));
+
   const baseUrl = `https://firestore.googleapis.com/v1/projects/${encodeURIComponent(projectId)}/databases/${encodeURIComponent(firestoreDatabaseId)}/documents/businesses/${encodeURIComponent(businessId)}`;
   const headers = {
     Authorization: `Bearer ${bearerToken}`,
   };
 
   const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), 3500);
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
 
   try {
     const bizRes = await fetchFn(baseUrl, { headers, signal: controller.signal });
@@ -528,56 +683,60 @@ export async function fetchBusinessFromFirestoreRest(
       businessId
     );
 
-    const [txRes, recRes, payRes] = await Promise.all([
-      fetchFn(`${baseUrl}/transactions?pageSize=500`, { headers, signal: controller.signal }),
-      fetchFn(`${baseUrl}/receivables?pageSize=300`, { headers, signal: controller.signal }),
-      fetchFn(`${baseUrl}/payables?pageSize=300`, { headers, signal: controller.signal }),
-    ]);
-
-    if (txRes.status === 403 || recRes.status === 403 || payRes.status === 403) {
-      throw new BusinessAccessError(
-        403,
-        'BUSINESS_ACCESS_DENIED',
-        'You do not have permission to read financial records for this business.'
-      );
-    }
-
-    const parseCollection = async (res: Response): Promise<Record<string, unknown>[]> => {
-      if (!res.ok) {
-        throw new BusinessAccessError(
-          503,
-          'FIRESTORE_UNAVAILABLE',
-          'Unable to load verified financial records for this business.'
-        );
-      }
-      const data = (await res.json()) as {
-        documents?: Array<{ name?: string; fields?: Record<string, FirestoreValue> }>;
-      };
-      return (data.documents || [])
-        .map((d) => ({
-          id: d.name ? d.name.split('/').pop() : undefined,
-          ...decodeFirestoreFields(d.fields),
-        }))
-        .filter((item) => {
-          const rec = item as Record<string, unknown>;
-          if (rec.businessId && rec.businessId !== businessId) return false;
-          if (rec.ownerId && rec.ownerId !== verifiedUid) return false;
-          if (rec.source === 'demo') return false;
-          return true;
-        });
-    };
-
     const [txRaw, recRaw, payRaw] = await Promise.all([
-      parseCollection(txRes),
-      parseCollection(recRes),
-      parseCollection(payRes),
+      fetchAllFirestoreCollectionPages({
+        baseUrl,
+        collectionName: 'transactions',
+        businessId,
+        verifiedUid,
+        headers,
+        signal: controller.signal,
+        fetchFn,
+        pageSize,
+        maxPages,
+      }),
+      fetchAllFirestoreCollectionPages({
+        baseUrl,
+        collectionName: 'receivables',
+        businessId,
+        verifiedUid,
+        headers,
+        signal: controller.signal,
+        fetchFn,
+        pageSize,
+        maxPages,
+      }),
+      fetchAllFirestoreCollectionPages({
+        baseUrl,
+        collectionName: 'payables',
+        businessId,
+        verifiedUid,
+        headers,
+        signal: controller.signal,
+        fetchFn,
+        pageSize,
+        maxPages,
+      }),
     ]);
 
+    const maxFirestoreRecords = pageSize * maxPages;
     return {
       business,
-      transactions: sanitizeTransactions(txRaw as Array<Partial<Transaction>>, business.id),
-      receivables: sanitizeReceivables(recRaw as Array<Partial<Receivable>>, business.id),
-      payables: sanitizePayables(payRaw as Array<Partial<Payable>>, business.id),
+      transactions: sanitizeTransactions(
+        txRaw as Array<Partial<Transaction>>,
+        business.id,
+        maxFirestoreRecords
+      ),
+      receivables: sanitizeReceivables(
+        recRaw as Array<Partial<Receivable>>,
+        business.id,
+        maxFirestoreRecords
+      ),
+      payables: sanitizePayables(
+        payRaw as Array<Partial<Payable>>,
+        business.id,
+        maxFirestoreRecords
+      ),
       dataSource: 'firestore_scoped',
     };
   } catch (err) {

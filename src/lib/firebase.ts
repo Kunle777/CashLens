@@ -16,11 +16,13 @@ import {
   onSnapshot,
   orderBy,
   query,
+  runTransaction,
   serverTimestamp,
   setDoc,
   updateDoc,
   where,
   writeBatch,
+  type Transaction as FirestoreTransaction,
 } from 'firebase/firestore';
 import firebaseConfig from '../../firebase-applet-config.json';
 import { isRegisteredBusinessId } from '../data/demoBusiness';
@@ -31,6 +33,16 @@ import {
   encodeTraceabilityNotes,
 } from './traceability';
 import { formatAuthErrorMessage, getAuthDiagnosticCode } from './authErrors';
+import {
+  executeAtomicConversationalLinkedSave,
+  executeAtomicPayableSettlement,
+  executeAtomicReceivableSettlement,
+  executeAtomicTransactionWithInvoiceSync,
+  type AtomicSettlementStore,
+  type PreparedPayableSettlement,
+  type PreparedReceivableSettlement,
+  type SettlementInput,
+} from './settlement';
 import {
   BLUEPRINT_LIMITS,
   type Business,
@@ -1008,3 +1020,329 @@ export async function deleteReconciliationRecordDoc(
     handleFirestoreError(error, OperationType.DELETE, path);
   }
 }
+
+function buildTransactionCreatePayload(
+  safeBizId: string,
+  safeTxId: string,
+  uid: string,
+  tx: Transaction
+) {
+  return {
+    id: safeTxId,
+    businessId: safeBizId,
+    ownerId: uid,
+    date: tx.date,
+    description: tx.description.trim().slice(0, 300),
+    amount: Math.max(0.01, Number(tx.amount)),
+    type: tx.type,
+    category: tx.category.trim().slice(0, 80),
+    paymentMethod: tx.paymentMethod,
+    account: (tx.account || 'Main Bank Account').trim().slice(0, 80),
+    reference: tx.reference.trim().slice(0, 64),
+    counterparty: tx.counterparty.trim().slice(0, 140),
+    status: tx.status,
+    source: tx.source,
+    notes: encodeTraceabilityNotes(tx),
+    isInternalTransfer: Boolean(tx.isInternalTransfer),
+    linkedInvoiceId: tx.linkedInvoiceId || null,
+    createdAt: serverTimestamp(),
+    updatedAt: serverTimestamp(),
+  };
+}
+
+function buildTransactionUpdatePayload(tx: Transaction) {
+  return {
+    date: tx.date,
+    description: tx.description.trim().slice(0, 300),
+    amount: Math.max(0.01, Number(tx.amount)),
+    type: tx.type,
+    category: tx.category.trim().slice(0, 80),
+    paymentMethod: tx.paymentMethod,
+    account: (tx.account || 'Main Bank Account').trim().slice(0, 80),
+    reference: tx.reference.trim().slice(0, 64),
+    counterparty: tx.counterparty.trim().slice(0, 140),
+    status: tx.status,
+    source: tx.source,
+    notes: encodeTraceabilityNotes(tx),
+    isInternalTransfer: Boolean(tx.isInternalTransfer),
+    linkedInvoiceId: tx.linkedInvoiceId || null,
+    updatedAt: serverTimestamp(),
+  };
+}
+
+function createFirestoreAtomicSettlementStore(
+  trx: FirestoreTransaction,
+  safeBizId: string,
+  uid: string
+): AtomicSettlementStore {
+  return {
+    async getReceivable(receivableId) {
+      const safeId = sanitizeFirestoreId(receivableId);
+      const snap = await trx.get(doc(db, 'businesses', safeBizId, 'receivables', safeId));
+      if (!snap.exists()) return null;
+      const data = snap.data();
+      if (data.businessId !== safeBizId || data.ownerId !== uid) return null;
+      const decodedNotes = decodeInvoiceIssueDateNotes(data.notes ? String(data.notes) : '');
+      return {
+        id: String(data.id || snap.id),
+        businessId: safeBizId,
+        customerName: String(data.customerName),
+        invoiceReference: String(data.invoiceReference || ''),
+        amount: Number(data.amount),
+        amountPaid: Number(data.amountPaid ?? 0),
+        dueDate: String(data.dueDate),
+        issueDate: decodedNotes.issueDate,
+        status: data.status || 'open',
+        notes: decodedNotes.cleanNotes || undefined,
+      };
+    },
+    async updateReceivable(rec) {
+      const safeId = sanitizeFirestoreId(rec.id);
+      trx.update(doc(db, 'businesses', safeBizId, 'receivables', safeId), {
+        customerName: rec.customerName.trim().slice(0, 140),
+        invoiceReference: rec.invoiceReference.trim().slice(0, 64),
+        amount: Math.max(0.01, Number(rec.amount)),
+        amountPaid: Math.max(0, Math.min(Number(rec.amount), Number(rec.amountPaid) || 0)),
+        dueDate: rec.dueDate,
+        status: rec.status,
+        notes: encodeInvoiceIssueDateNotes(rec.notes, rec.issueDate),
+        updatedAt: serverTimestamp(),
+      });
+    },
+    async getPayable(payableId) {
+      const safeId = sanitizeFirestoreId(payableId);
+      const snap = await trx.get(doc(db, 'businesses', safeBizId, 'payables', safeId));
+      if (!snap.exists()) return null;
+      const data = snap.data();
+      if (data.businessId !== safeBizId || data.ownerId !== uid) return null;
+      const decodedNotes = decodeInvoiceIssueDateNotes(data.notes ? String(data.notes) : '');
+      return {
+        id: String(data.id || snap.id),
+        businessId: safeBizId,
+        supplierName: String(data.supplierName),
+        invoiceReference: String(data.invoiceReference || ''),
+        amount: Number(data.amount),
+        amountPaid: Number(data.amountPaid ?? 0),
+        dueDate: String(data.dueDate),
+        issueDate: decodedNotes.issueDate,
+        category: data.category ? String(data.category) : undefined,
+        status: data.status || 'open',
+        notes: decodedNotes.cleanNotes || undefined,
+      };
+    },
+    async updatePayable(pay) {
+      const safeId = sanitizeFirestoreId(pay.id);
+      trx.update(doc(db, 'businesses', safeBizId, 'payables', safeId), {
+        supplierName: pay.supplierName.trim().slice(0, 140),
+        invoiceReference: pay.invoiceReference.trim().slice(0, 64),
+        amount: Math.max(0.01, Number(pay.amount)),
+        amountPaid: Math.max(0, Math.min(Number(pay.amount), Number(pay.amountPaid) || 0)),
+        dueDate: pay.dueDate,
+        status: pay.status,
+        category: (pay.category || 'Supplier Bill').trim().slice(0, 80),
+        notes: encodeInvoiceIssueDateNotes(pay.notes, pay.issueDate),
+        updatedAt: serverTimestamp(),
+      });
+    },
+    async getTransaction(txId) {
+      const safeTxId = sanitizeFirestoreId(txId);
+      const snap = await trx.get(doc(db, 'businesses', safeBizId, 'transactions', safeTxId));
+      if (!snap.exists()) return null;
+      const data = snap.data();
+      if (data.businessId !== safeBizId || data.ownerId !== uid || data.source === 'demo') {
+        return null;
+      }
+      const decoded = decodeTraceabilityNotes(String(data.notes || ''));
+      return {
+        id: String(data.id || snap.id),
+        businessId: safeBizId,
+        date: String(data.date),
+        description: String(data.description || ''),
+        amount: Number(data.amount),
+        type: data.type,
+        category: String(data.category),
+        paymentMethod: data.paymentMethod,
+        account: String(data.account || 'Main Bank Account'),
+        reference: String(data.reference || ''),
+        counterparty: String(data.counterparty),
+        status: data.status || 'valid',
+        source: data.source || 'manual',
+        notes: decoded.cleanNotes,
+        isInternalTransfer: Boolean(data.isInternalTransfer),
+        linkedInvoiceId: data.linkedInvoiceId ? String(data.linkedInvoiceId) : null,
+        importFileName: decoded.importFileName,
+        originalReference: decoded.originalReference,
+        importFileHash: decoded.importFileHash,
+        importBatchId: decoded.importBatchId,
+        reconciledTransactionId: decoded.reconciledTransactionId ?? null,
+      };
+    },
+    async createTransaction(tx) {
+      if (tx.source === 'demo') {
+        throw new Error('Demo transactions cannot be saved into a registered business workspace.');
+      }
+      if (tx.businessId && sanitizeFirestoreId(tx.businessId) !== safeBizId) {
+        throw new Error('Transaction businessId does not match the active registered business.');
+      }
+      const safeTxId = sanitizeFirestoreId(tx.id);
+      trx.set(
+        doc(db, 'businesses', safeBizId, 'transactions', safeTxId),
+        buildTransactionCreatePayload(safeBizId, safeTxId, uid, tx)
+      );
+    },
+    async updateTransaction(tx) {
+      if (tx.source === 'demo') {
+        throw new Error('Demo transactions cannot be saved into a registered business workspace.');
+      }
+      if (tx.businessId && sanitizeFirestoreId(tx.businessId) !== safeBizId) {
+        throw new Error('Transaction businessId does not match the active registered business.');
+      }
+      const safeTxId = sanitizeFirestoreId(tx.id);
+      trx.update(
+        doc(db, 'businesses', safeBizId, 'transactions', safeTxId),
+        buildTransactionUpdatePayload(tx)
+      );
+    },
+    async deleteTransaction(txId) {
+      const safeTxId = sanitizeFirestoreId(txId);
+      trx.delete(doc(db, 'businesses', safeBizId, 'transactions', safeTxId));
+    },
+  };
+}
+
+export async function recordReceivableSettlementAtomic(params: {
+  businessId: string;
+  uid: string;
+  receivableId: string;
+  ownedAccounts: string[];
+  input: SettlementInput;
+  existingTransactions: Transaction[];
+  transactionId: string;
+}): Promise<PreparedReceivableSettlement> {
+  const safeBizId = assertRegisteredWriteTarget(params.businessId, params.uid);
+  const path = `businesses/${safeBizId}/receivables/${sanitizeFirestoreId(params.receivableId)}`;
+  try {
+    return await runTransaction(db, async (trx) => {
+      const store = createFirestoreAtomicSettlementStore(trx, safeBizId, params.uid);
+      return executeAtomicReceivableSettlement({
+        store,
+        receivableId: params.receivableId,
+        businessId: safeBizId,
+        ownedAccounts: params.ownedAccounts,
+        input: params.input,
+        existingTransactions: params.existingTransactions,
+        transactionId: params.transactionId,
+      });
+    });
+  } catch (error) {
+    handleFirestoreError(error, OperationType.WRITE, path);
+  }
+}
+
+export async function recordPayableSettlementAtomic(params: {
+  businessId: string;
+  uid: string;
+  payableId: string;
+  ownedAccounts: string[];
+  input: SettlementInput;
+  existingTransactions: Transaction[];
+  transactionId: string;
+}): Promise<PreparedPayableSettlement> {
+  const safeBizId = assertRegisteredWriteTarget(params.businessId, params.uid);
+  const path = `businesses/${safeBizId}/payables/${sanitizeFirestoreId(params.payableId)}`;
+  try {
+    return await runTransaction(db, async (trx) => {
+      const store = createFirestoreAtomicSettlementStore(trx, safeBizId, params.uid);
+      return executeAtomicPayableSettlement({
+        store,
+        payableId: params.payableId,
+        businessId: safeBizId,
+        ownedAccounts: params.ownedAccounts,
+        input: params.input,
+        existingTransactions: params.existingTransactions,
+        transactionId: params.transactionId,
+      });
+    });
+  } catch (error) {
+    handleFirestoreError(error, OperationType.WRITE, path);
+  }
+}
+
+export async function saveConversationalLinkedTransactionAtomic(params: {
+  businessId: string;
+  uid: string;
+  transaction: Transaction;
+  linkedInvoiceId: string;
+}): Promise<void> {
+  const safeBizId = assertRegisteredWriteTarget(params.businessId, params.uid);
+  const path = `businesses/${safeBizId}/transactions/${sanitizeFirestoreId(params.transaction.id)}`;
+  try {
+    await runTransaction(db, async (trx) => {
+      const store = createFirestoreAtomicSettlementStore(trx, safeBizId, params.uid);
+      await executeAtomicConversationalLinkedSave({
+        store,
+        businessId: safeBizId,
+        transaction: params.transaction,
+        linkedInvoiceId: params.linkedInvoiceId,
+      });
+    });
+  } catch (error) {
+    handleFirestoreError(error, OperationType.WRITE, path);
+  }
+}
+
+export async function saveTransactionWithLinkedInvoiceAtomic(params: {
+  businessId: string;
+  uid: string;
+  tx: Transaction;
+  isNew: boolean;
+  referenceToday: string;
+  fallbackLinkedIds?: string[];
+}): Promise<void> {
+  const safeBizId = assertRegisteredWriteTarget(params.businessId, params.uid);
+  const path = `businesses/${safeBizId}/transactions/${sanitizeFirestoreId(params.tx.id)}`;
+  try {
+    await runTransaction(db, async (trx) => {
+      const store = createFirestoreAtomicSettlementStore(trx, safeBizId, params.uid);
+      await executeAtomicTransactionWithInvoiceSync({
+        store,
+        mode: params.isNew ? 'create' : 'update',
+        txId: params.tx.id,
+        nextTx: params.tx,
+        businessId: safeBizId,
+        referenceToday: params.referenceToday,
+        fallbackLinkedIds: params.fallbackLinkedIds,
+      });
+    });
+  } catch (error) {
+    handleFirestoreError(error, params.isNew ? OperationType.CREATE : OperationType.UPDATE, path);
+  }
+}
+
+export async function deleteTransactionWithLinkedInvoiceAtomic(params: {
+  businessId: string;
+  uid: string;
+  txId: string;
+  referenceToday: string;
+  fallbackLinkedIds?: string[];
+}): Promise<void> {
+  const safeBizId = assertRegisteredWriteTarget(params.businessId, params.uid);
+  const path = `businesses/${safeBizId}/transactions/${sanitizeFirestoreId(params.txId)}`;
+  try {
+    await runTransaction(db, async (trx) => {
+      const store = createFirestoreAtomicSettlementStore(trx, safeBizId, params.uid);
+      await executeAtomicTransactionWithInvoiceSync({
+        store,
+        mode: 'delete',
+        txId: params.txId,
+        nextTx: null,
+        businessId: safeBizId,
+        referenceToday: params.referenceToday,
+        fallbackLinkedIds: params.fallbackLinkedIds,
+      });
+    });
+  } catch (error) {
+    handleFirestoreError(error, OperationType.DELETE, path);
+  }
+}
+

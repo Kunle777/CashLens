@@ -98,10 +98,10 @@ export function LandingPage({
   const authBusy = authLoading || authInitializing;
 
   return (
-    <div id="top" className="min-h-screen bg-[#F7F8F6] text-[#0F1E36] flex flex-col">
+    <div id="top" className="min-h-[100dvh] bg-[#F7F8F6] text-[#0F1E36] flex flex-col">
       {/* Three-Zone Top Bar */}
       <header className="border-b border-slate-200/90 bg-white">
-        <div className="max-w-[1200px] mx-auto px-4 sm:px-6 lg:px-8 h-16 flex items-center justify-between gap-8">
+        <div className="max-w-[1200px] mx-auto px-4 sm:px-6 lg:px-8 h-16 flex items-center justify-between gap-3 sm:gap-8">
           <a
             href="#top"
             className="flex items-center gap-2.5 text-[#0F1E36] whitespace-nowrap shrink-0"
@@ -164,9 +164,11 @@ export function LandingPage({
             <button
               type="button"
               onClick={onExploreDemo}
-              className="px-4 py-2 text-xs sm:text-sm font-semibold text-white bg-emerald-700 hover:bg-emerald-800 rounded-lg transition-colors whitespace-nowrap shrink-0 min-h-[40px]"
+              aria-label="Explore the live demo"
+              className="px-3 sm:px-4 py-2 text-xs sm:text-sm font-semibold text-white bg-emerald-700 hover:bg-emerald-800 rounded-lg transition-colors whitespace-nowrap shrink-0 min-h-[44px] sm:min-h-[40px]"
             >
-              Explore the live demo
+              <span className="sm:hidden">Live demo</span>
+              <span className="hidden sm:inline">Explore the live demo</span>
             </button>
           </div>
         </div>
@@ -354,7 +356,7 @@ export function LandingPage({
                     </p>
                   </div>
 
-                  <div className="grid grid-cols-2 gap-3.5">
+                  <div className="grid grid-cols-1 min-[380px]:grid-cols-2 gap-3.5">
                     <div className="bg-white border border-slate-200/90 rounded-lg p-3.5">
                       <div className="text-xs text-slate-500">Recorded Cash Position</div>
                       <div className="font-display text-lg sm:text-xl font-bold text-[#0F1E36] mt-1 tabular-nums">
@@ -401,14 +403,17 @@ export function LandingPage({
                     </div>
                   </div>
 
-                  <div className="pt-3 border-t border-slate-200/90 flex items-center justify-between gap-3 text-xs">
+                  <div className="pt-3 border-t border-slate-200/90 flex flex-col sm:flex-row sm:items-center justify-between gap-2 sm:gap-3 text-xs">
                     <span className="text-slate-600">
-                      Payables due: <strong className="text-[#0F1E36] tabular-nums">{formatCurrency(demoMetrics.outstandingPayables, currency)}</strong>
+                      Payables due:{' '}
+                      <strong className="text-[#0F1E36] tabular-nums">
+                        {formatCurrency(demoMetrics.outstandingPayables, currency)}
+                      </strong>
                     </span>
                     <button
                       type="button"
                       onClick={onExploreDemo}
-                      className="font-semibold text-emerald-700 hover:underline whitespace-nowrap shrink-0"
+                      className="font-semibold text-emerald-700 hover:underline whitespace-nowrap shrink-0 self-start sm:self-auto py-1"
                     >
                       Inspect full demo ledger →
                     </button>

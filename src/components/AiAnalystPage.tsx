@@ -12,7 +12,13 @@ import {
   Trash2,
 } from 'lucide-react';
 import { isLocalPreviewBusinessId, isRegisteredBusinessId } from '../data/demoBusiness';
-import { parseApiJsonResponse, resolveApiUrl } from '../lib/apiClient';
+import {
+  DEFAULT_AI_REQUEST_TIMEOUT_MS,
+  fetchWithTimeout,
+  isAbortError,
+  parseApiJsonResponse,
+  resolveApiUrl,
+} from '../lib/apiClient';
 import { calculateFinancialMetrics, formatCurrency } from '../lib/finance';
 import { getCurrentUserIdToken } from '../lib/firebase';
 import type {
@@ -251,11 +257,18 @@ export function AiAnalystPage({
   const [error, setError] = useState<string | null>(null);
   const [lastFailedQuestion, setLastFailedQuestion] = useState<string | null>(null);
   const bottomRef = useRef<HTMLDivElement>(null);
+  const requestAbortRef = useRef<AbortController | null>(null);
 
   const metrics = calculateFinancialMetrics(transactions, receivables, payables, settings, period);
   const cur = settings.currency;
   const isEmptyLedger =
     transactions.length === 0 && receivables.length === 0 && payables.length === 0;
+
+  useEffect(() => {
+    return () => {
+      requestAbortRef.current?.abort();
+    };
+  }, [settings.id]);
 
   useEffect(() => {
     bottomRef.current?.scrollIntoView({ behavior: 'smooth' });
@@ -288,10 +301,14 @@ export function AiAnalystPage({
     }
 
     setLoading(true);
+    requestAbortRef.current?.abort();
+    const controller = new AbortController();
+    requestAbortRef.current = controller;
 
     try {
       const isRegistered = isRegisteredBusinessId(settings.id);
       const idToken = await getCurrentUserIdToken();
+      if (controller.signal.aborted) return;
       if (isRegistered && !idToken) {
         throw new Error('Please sign in with the business owner account to run AI analysis.');
       }
@@ -315,12 +332,17 @@ export function AiAnalystPage({
         };
       }
 
-      const res = await fetch(resolveApiUrl('/api/ai/analyst'), {
-        method: 'POST',
-        credentials: 'same-origin',
-        headers,
-        body: JSON.stringify(bodyPayload),
-      });
+      const res = await fetchWithTimeout(
+        resolveApiUrl('/api/ai/analyst'),
+        {
+          method: 'POST',
+          credentials: 'same-origin',
+          headers,
+          body: JSON.stringify(bodyPayload),
+          signal: controller.signal,
+        },
+        DEFAULT_AI_REQUEST_TIMEOUT_MS
+      );
 
       const data = await parseApiJsonResponse<{
         answer: string;
@@ -336,12 +358,22 @@ export function AiAnalystPage({
         meta: data.meta,
         timestamp: new Date().toLocaleTimeString('en-NG', { hour: '2-digit', minute: '2-digit' }),
       };
-      setMessages((prev) => [...prev, modelMessage]);
+      if (!controller.signal.aborted) {
+        setMessages((prev) => [...prev, modelMessage]);
+      }
     } catch (err) {
+      if (isAbortError(err) || controller.signal.aborted) {
+        return;
+      }
       setError(err instanceof Error ? err.message : 'Unable to reach AI Analyst.');
       setLastFailedQuestion(trimmed);
     } finally {
-      setLoading(false);
+      if (requestAbortRef.current === controller) {
+        requestAbortRef.current = null;
+      }
+      if (!controller.signal.aborted) {
+        setLoading(false);
+      }
     }
   }
 

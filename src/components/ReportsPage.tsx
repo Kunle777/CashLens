@@ -69,12 +69,12 @@ export function ReportsPage({
           </p>
         </div>
 
-        <div className="flex flex-wrap items-center gap-2 shrink-0">
+        <div className="flex flex-wrap items-center gap-2 shrink-0 w-full sm:w-auto">
           <select
             aria-label="Report period"
             value={period}
             onChange={(e) => onChangePeriod(e.target.value as ReportingPeriod)}
-            className="px-3 py-2 text-xs font-medium bg-white border border-slate-200 rounded-lg text-[#0F1E36]"
+            className="min-h-[44px] sm:min-h-0 flex-1 sm:flex-none px-3 py-2 text-xs font-medium bg-white border border-slate-200 rounded-lg text-[#0F1E36]"
           >
             {REPORTING_PERIOD_OPTIONS.map((opt) => (
               <option key={opt.value} value={opt.value}>
@@ -86,7 +86,7 @@ export function ReportsPage({
           <button
             type="button"
             onClick={() => exportTransactionsToCsv(transactions, receivables, payables, settings, period)}
-            className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-medium text-slate-700 bg-white border border-slate-200 rounded-lg hover:bg-slate-50 whitespace-nowrap"
+            className="min-h-[44px] sm:min-h-0 inline-flex items-center justify-center gap-1.5 px-3.5 py-2 text-xs font-medium text-slate-700 bg-white border border-slate-200 rounded-lg hover:bg-slate-50 whitespace-nowrap"
           >
             <Download className="w-3.5 h-3.5" />
             <span>Export CSV</span>
@@ -97,7 +97,7 @@ export function ReportsPage({
             onClick={() =>
               exportFinancialSummaryToPdf(transactions, receivables, payables, settings, period)
             }
-            className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-semibold text-white bg-[#0F294A] rounded-lg hover:bg-[#17365E] whitespace-nowrap"
+            className="min-h-[44px] sm:min-h-0 inline-flex items-center justify-center gap-1.5 px-4 py-2 text-xs font-semibold text-white bg-[#0F294A] rounded-lg hover:bg-[#17365E] whitespace-nowrap"
           >
             <FileText className="w-3.5 h-3.5" />
             <span>Export PDF</span>
@@ -114,15 +114,15 @@ export function ReportsPage({
 
       {/* Report Document Sheet */}
       <div className="bg-white border border-slate-200/90 shadow-[0_1px_2px_rgba(15,23,42,0.03)] rounded-xl overflow-hidden">
-        <div className="px-6 py-5 bg-[#0F294A] text-white flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
-          <div>
-            <h2 className="text-base font-bold">{settings.name}</h2>
+        <div className="px-4 sm:px-6 py-4 sm:py-5 bg-[#0F294A] text-white flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
+          <div className="min-w-0">
+            <h2 className="text-base font-bold break-words">{settings.name}</h2>
             <p className="text-xs text-slate-300 mt-0.5">
               {businessTypeLabel} · Currency: {cur}
               {settings.isDemo ? ' · Fictional Demonstration Dataset' : ''}
             </p>
           </div>
-          <div className="text-xs text-slate-200 sm:text-right tabular-nums">
+          <div className="text-xs text-slate-200 sm:text-right tabular-nums shrink-0">
             <div className="font-semibold">{metrics.periodLabel}</div>
             <div>
               {formatDisplayDate(metrics.startDate)} – {formatDisplayDate(metrics.endDate)}
@@ -130,13 +130,77 @@ export function ReportsPage({
           </div>
         </div>
 
-        <div className="p-6 space-y-8">
+        <div className="p-4 sm:p-6 space-y-8">
           {/* 1. Cash Reconciliation Statement */}
           <section className="space-y-3">
             <h3 className="text-sm font-semibold text-[#0F1E36]">
               1. Cash Position &amp; Liquidity Reconciliation
             </h3>
-            <div className="border border-slate-200/90 rounded-lg overflow-hidden">
+
+            {/* Mobile Card Stack */}
+            <div className="md:hidden divide-y divide-slate-100 border border-slate-200/90 rounded-lg overflow-hidden text-xs">
+              <div className="p-3.5 flex items-start justify-between gap-3">
+                <div className="space-y-0.5 min-w-0">
+                  <div className="font-medium text-[#0F1E36]">Opening Cash Balance</div>
+                  <div className="text-[11px] text-slate-500">
+                    Starting cash + prior inflows minus prior outflows
+                  </div>
+                </div>
+                <div className="font-mono tabular-nums font-medium text-[#0F1E36] shrink-0">
+                  {formatCurrency(metrics.openingCashBalance, cur)}
+                </div>
+              </div>
+              <div className="p-3.5 flex items-start justify-between gap-3">
+                <div className="space-y-0.5 min-w-0">
+                  <div className="font-medium text-emerald-700">Total Income (Cash Received)</div>
+                  <div className="text-[11px] text-slate-500">
+                    {metrics.settledInflowCount} valid cash inflows within period
+                  </div>
+                </div>
+                <div className="font-mono tabular-nums font-semibold text-emerald-700 shrink-0">
+                  +{formatCurrency(metrics.totalMoneyReceived, cur)}
+                </div>
+              </div>
+              <div className="p-3.5 flex items-start justify-between gap-3">
+                <div className="space-y-0.5 min-w-0">
+                  <div className="font-medium text-[#0F1E36]">Total Expenses (Cash Spent)</div>
+                  <div className="text-[11px] text-slate-500">
+                    {metrics.settledOutflowCount} valid cash outflows within period
+                  </div>
+                </div>
+                <div className="font-mono tabular-nums font-semibold text-[#0F1E36] shrink-0">
+                  -{formatCurrency(metrics.totalMoneySpent, cur)}
+                </div>
+              </div>
+              <div className="p-3.5 bg-[#F7F8F6]/70 flex items-start justify-between gap-3">
+                <div className="space-y-0.5 min-w-0">
+                  <div className="font-semibold text-[#0F1E36]">Net Cash Movement</div>
+                  <div className="text-[11px] text-slate-500">
+                    Total income minus expenses (liquidity change, not profit)
+                  </div>
+                </div>
+                <div
+                  className={`font-mono tabular-nums font-bold shrink-0 ${
+                    metrics.netCashMovement >= 0 ? 'text-emerald-700' : 'text-red-700'
+                  }`}
+                >
+                  {metrics.netCashMovement >= 0 ? '+' : ''}
+                  {formatCurrency(metrics.netCashMovement, cur)}
+                </div>
+              </div>
+              <div className="p-3.5 bg-slate-100/70 flex items-start justify-between gap-3">
+                <div className="space-y-0.5 min-w-0">
+                  <div className="font-bold text-[#0F1E36]">Recorded Cash Position</div>
+                  <div className="text-[11px] text-slate-600">Opening cash + net cash movement</div>
+                </div>
+                <div className="font-mono tabular-nums font-bold text-[#0F1E36] shrink-0">
+                  {formatCurrency(metrics.recordedCashPosition, cur)}
+                </div>
+              </div>
+            </div>
+
+            {/* Desktop Table */}
+            <div className="hidden md:block border border-slate-200/90 rounded-lg overflow-x-auto">
               <table className="w-full text-left border-collapse text-xs">
                 <thead className="bg-[#F7F8F6] border-b border-slate-200/80 text-[11px] font-semibold uppercase tracking-wide text-slate-500">
                   <tr>
@@ -263,7 +327,32 @@ export function ReportsPage({
           <section className="grid grid-cols-1 lg:grid-cols-2 gap-6">
             <div className="space-y-3">
               <h3 className="text-sm font-semibold text-[#0F1E36]">3. Valid Inflows by Category</h3>
-              <div className="border border-slate-200/90 rounded-lg overflow-hidden">
+
+              {/* Mobile Card View */}
+              <div className="md:hidden border border-slate-200/90 rounded-lg divide-y divide-slate-100 text-xs">
+                {incomeCategories.length === 0 ? (
+                  <div className="py-6 px-4 text-center text-slate-500">
+                    No valid inflows recorded in this period.
+                  </div>
+                ) : (
+                  incomeCategories.map((c) => (
+                    <div key={c.category} className="p-3.5 flex items-center justify-between gap-3">
+                      <div className="min-w-0">
+                        <div className="font-medium text-[#0F1E36] truncate">{c.category}</div>
+                        <div className="text-[11px] text-slate-500 tabular-nums mt-0.5">
+                          {c.count} transaction{c.count === 1 ? '' : 's'} · {c.sharePercent}% share
+                        </div>
+                      </div>
+                      <div className="font-mono tabular-nums font-semibold text-emerald-700 shrink-0">
+                        {formatCurrency(c.total, cur)}
+                      </div>
+                    </div>
+                  ))
+                )}
+              </div>
+
+              {/* Desktop Table */}
+              <div className="hidden md:block border border-slate-200/90 rounded-lg overflow-x-auto">
                 <table className="w-full text-left border-collapse text-xs">
                   <thead className="bg-[#F7F8F6] border-b border-slate-200/80 text-[11px] font-semibold uppercase tracking-wide text-slate-500">
                     <tr>
@@ -303,7 +392,32 @@ export function ReportsPage({
 
             <div className="space-y-3">
               <h3 className="text-sm font-semibold text-[#0F1E36]">4. Valid Outflows by Category</h3>
-              <div className="border border-slate-200/90 rounded-lg overflow-hidden">
+
+              {/* Mobile Card View */}
+              <div className="md:hidden border border-slate-200/90 rounded-lg divide-y divide-slate-100 text-xs">
+                {expenseCategories.length === 0 ? (
+                  <div className="py-6 px-4 text-center text-slate-500">
+                    No valid expenses recorded in this period.
+                  </div>
+                ) : (
+                  expenseCategories.map((c) => (
+                    <div key={c.category} className="p-3.5 flex items-center justify-between gap-3">
+                      <div className="min-w-0">
+                        <div className="font-medium text-[#0F1E36] truncate">{c.category}</div>
+                        <div className="text-[11px] text-slate-500 tabular-nums mt-0.5">
+                          {c.count} transaction{c.count === 1 ? '' : 's'} · {c.sharePercent}% share
+                        </div>
+                      </div>
+                      <div className="font-mono tabular-nums font-semibold text-[#0F1E36] shrink-0">
+                        {formatCurrency(c.total, cur)}
+                      </div>
+                    </div>
+                  ))
+                )}
+              </div>
+
+              {/* Desktop Table */}
+              <div className="hidden md:block border border-slate-200/90 rounded-lg overflow-x-auto">
                 <table className="w-full text-left border-collapse text-xs">
                   <thead className="bg-[#F7F8F6] border-b border-slate-200/80 text-[11px] font-semibold uppercase tracking-wide text-slate-500">
                     <tr>

@@ -1,8 +1,9 @@
 import { useMemo, useState } from 'react';
-import { AlertCircle, CheckCircle2, X } from 'lucide-react';
+import { AlertCircle, CheckCircle2 } from 'lucide-react';
 import { isValidIsoDate, minorToMajor, parseToMinorUnits, subMinor } from '../engine';
 import { formatCurrency } from '../lib/finance';
 import { SETTLEMENT_PAYMENT_METHODS, type SettlementInput } from '../lib/settlement';
+import { ResponsiveModalShell } from './ui/Patterns';
 import type {
   Business,
   Payable,
@@ -118,29 +119,42 @@ export function SettlementModal({
     }
   }
 
+  const formId = 'settlement-modal-form';
+
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/50 backdrop-blur-[1px] p-4">
-      <div className="bg-white border border-slate-200 rounded-xl w-full max-w-md max-h-[92vh] overflow-y-auto shadow-xl">
-        <div className="px-5 py-4 border-b border-slate-200/80 flex items-center justify-between">
-          <div>
-            <h2 className="text-base font-semibold text-[#0F1E36]">
-              {isReceivable ? 'Record Customer Payment' : 'Record Supplier Payment'}
-            </h2>
-            <p className="text-[11px] text-slate-500 mt-0.5">
-              {counterparty} · <span className="font-mono">{record.invoiceReference || record.id}</span>
-            </p>
-          </div>
+    <ResponsiveModalShell
+      title={isReceivable ? 'Record Customer Payment' : 'Record Supplier Payment'}
+      subtitle={
+        <>
+          {counterparty} · <span className="font-mono">{record.invoiceReference || record.id}</span>
+        </>
+      }
+      onClose={onClose}
+      closeLabel="Close settlement dialog"
+      closeDisabled={submitting}
+      maxWidthClass="max-w-md"
+      footer={
+        <div className="flex flex-col-reverse sm:flex-row sm:items-center justify-end gap-2.5">
           <button
             type="button"
             onClick={onClose}
-            aria-label="Close settlement dialog"
-            className="p-1 text-slate-400 hover:text-slate-700 rounded-md"
+            disabled={submitting}
+            className="min-h-[44px] sm:min-h-0 px-4 py-2 text-xs font-medium text-slate-700 bg-white border border-slate-200 rounded-lg hover:bg-slate-50 disabled:opacity-50"
           >
-            <X className="w-5 h-5" />
+            Cancel
+          </button>
+          <button
+            type="submit"
+            form={formId}
+            disabled={submitting || !preview.valid}
+            className="min-h-[44px] sm:min-h-0 px-4 py-2 text-xs font-semibold text-white bg-emerald-700 rounded-lg hover:bg-emerald-800 disabled:opacity-50"
+          >
+            {submitting ? 'Recording...' : 'Confirm & Record Payment'}
           </button>
         </div>
-
-        <form onSubmit={handleSubmit} className="p-5 space-y-4">
+      }
+    >
+      <form id={formId} onSubmit={handleSubmit} className="space-y-4">
           {/* Balance Summary */}
           <div className="grid grid-cols-3 gap-2 p-3 bg-[#F7F8F6] border border-slate-200 rounded-lg text-xs">
             <div>
@@ -182,7 +196,7 @@ export function SettlementModal({
                 <button
                   type="button"
                   onClick={() => setAmountText(String(remainingMajor))}
-                  className="font-semibold text-emerald-700 hover:underline"
+                  className="py-1 font-semibold text-emerald-700 hover:underline"
                 >
                   Full Balance
                 </button>
@@ -194,7 +208,7 @@ export function SettlementModal({
                       onClick={() =>
                         setAmountText(String(minorToMajor(Math.round(remainingMinor / 2))))
                       }
-                      className="font-medium text-slate-600 hover:underline"
+                      className="py-1 font-medium text-slate-600 hover:underline"
                     >
                       50% Partial
                     </button>
@@ -211,7 +225,7 @@ export function SettlementModal({
               required
               value={amountText}
               onChange={(e) => setAmountText(e.target.value)}
-              className="w-full px-3 py-2 text-sm border border-slate-200 rounded-lg font-mono tabular-nums focus:outline-none focus:ring-2 focus:ring-emerald-600"
+              className="w-full min-h-[44px] sm:min-h-0 px-3 py-2 text-sm border border-slate-200 rounded-lg font-mono tabular-nums focus:outline-none focus:ring-2 focus:ring-emerald-600"
             />
           </div>
 
@@ -227,7 +241,7 @@ export function SettlementModal({
                 id="settle-account"
                 value={account}
                 onChange={(e) => setAccount(e.target.value)}
-                className="w-full px-3 py-2 text-xs border border-slate-200 rounded-lg bg-white"
+                className="w-full min-h-[44px] sm:min-h-0 px-3 py-2 text-xs border border-slate-200 rounded-lg bg-white"
               >
                 {accounts.map((acc) => (
                   <option key={acc} value={acc}>
@@ -247,7 +261,7 @@ export function SettlementModal({
                 required
                 value={date}
                 onChange={(e) => setDate(e.target.value)}
-                className="w-full px-3 py-2 text-xs border border-slate-200 rounded-lg"
+                className="w-full min-h-[44px] sm:min-h-0 px-3 py-2 text-xs border border-slate-200 rounded-lg"
               />
             </div>
           </div>
@@ -260,7 +274,7 @@ export function SettlementModal({
               id="settle-method"
               value={paymentMethod}
               onChange={(e) => setPaymentMethod(e.target.value as PaymentMethod)}
-              className="w-full px-3 py-2 text-xs border border-slate-200 rounded-lg bg-white"
+              className="w-full min-h-[44px] sm:min-h-0 px-3 py-2 text-xs border border-slate-200 rounded-lg bg-white"
             >
               {SETTLEMENT_PAYMENT_METHODS.map((pm) => (
                 <option key={pm} value={pm}>
@@ -281,7 +295,7 @@ export function SettlementModal({
               placeholder="e.g. Bank NIP transfer reference or receipt number"
               value={notes}
               onChange={(e) => setNotes(e.target.value)}
-              className="w-full px-3 py-2 text-xs border border-slate-200 rounded-lg"
+              className="w-full min-h-[44px] sm:min-h-0 px-3 py-2 text-xs border border-slate-200 rounded-lg"
             />
           </div>
 
@@ -308,7 +322,7 @@ export function SettlementModal({
             {preview.valid && (
               <div className="text-[11px] opacity-90 pl-5 tabular-nums">
                 {preview.isFull
-                  ? 'Remaining balance after payment: ₦0 (marks record Paid).'
+                  ? `Remaining balance after payment: ${formatCurrency(0, settings.currency)} (marks record Paid).`
                   : `Remaining balance after partial payment: ${formatCurrency(
                       preview.afterRemaining,
                       settings.currency
@@ -316,26 +330,7 @@ export function SettlementModal({
               </div>
             )}
           </div>
-
-          <div className="pt-3 flex items-center justify-end gap-2.5 border-t border-slate-100">
-            <button
-              type="button"
-              onClick={onClose}
-              disabled={submitting}
-              className="px-4 py-2 text-xs font-medium text-slate-700 bg-white border border-slate-200 rounded-lg hover:bg-slate-50 disabled:opacity-50"
-            >
-              Cancel
-            </button>
-            <button
-              type="submit"
-              disabled={submitting || !preview.valid}
-              className="px-4 py-2 text-xs font-semibold text-white bg-emerald-700 rounded-lg hover:bg-emerald-800 disabled:opacity-50"
-            >
-              {submitting ? 'Recording...' : 'Confirm & Record Payment'}
-            </button>
-          </div>
-        </form>
-      </div>
-    </div>
+      </form>
+    </ResponsiveModalShell>
   );
 }

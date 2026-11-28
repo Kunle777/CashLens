@@ -18,7 +18,11 @@ interface SettingsPageProps {
   isAuthenticated: boolean;
   onSaveSettings: (next: BusinessSettings) => Promise<void> | void;
   onResetDemo: () => void;
-  onStartBlankWorkspace: (businessType: BusinessType, name: string) => Promise<void> | void;
+  onStartBlankWorkspace: (
+    businessType: BusinessType,
+    name: string,
+    openingCashBalance?: number
+  ) => Promise<void> | void;
 }
 
 const MONTHS = [
@@ -65,6 +69,7 @@ export function SettingsPage({
 
   const [newBizName, setNewBizName] = useState('');
   const [newBizType, setNewBizType] = useState<BusinessType>('retail_store');
+  const [newBizOpeningBalance, setNewBizOpeningBalance] = useState('0');
   const [creatingWorkspace, setCreatingWorkspace] = useState(false);
   const [createError, setCreateError] = useState<string | null>(null);
 
@@ -388,18 +393,44 @@ export function SettingsPage({
                 </option>
               ))}
             </select>
+            <div>
+              <label
+                htmlFor="new-biz-opening"
+                className="block text-[11px] font-medium text-slate-600 mb-1"
+              >
+                Opening Cash Balance (NGN, optional)
+              </label>
+              <input
+                id="new-biz-opening"
+                type="number"
+                min={0}
+                step="any"
+                placeholder="0"
+                value={newBizOpeningBalance}
+                onChange={(e) => setNewBizOpeningBalance(e.target.value)}
+                className="w-full px-3 py-2 text-xs border border-slate-200 rounded-lg font-mono tabular-nums"
+              />
+            </div>
             <button
               type="button"
               disabled={creatingWorkspace}
               onClick={async () => {
                 setCreateError(null);
+                const parsedOpening = newBizOpeningBalance.trim()
+                  ? Number(newBizOpeningBalance)
+                  : 0;
+                if (!Number.isFinite(parsedOpening) || parsedOpening < 0) {
+                  setCreateError('Opening cash balance must be zero or positive.');
+                  return;
+                }
                 setCreatingWorkspace(true);
                 try {
                   const chosenName =
                     newBizName.trim() ||
                     `My ${BUSINESS_TYPE_TEMPLATES[newBizType].shortLabel} Business`;
-                  await onStartBlankWorkspace(newBizType, chosenName);
+                  await onStartBlankWorkspace(newBizType, chosenName, parsedOpening);
                   setNewBizName('');
+                  setNewBizOpeningBalance('0');
                 } catch (err) {
                   setCreateError(
                     err instanceof Error ? err.message : 'Unable to create business workspace.'

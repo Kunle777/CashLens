@@ -2,6 +2,8 @@ import { GoogleGenAI } from '@google/genai';
 
 export const DEFAULT_GEMINI_MODEL = 'gemini-4-hydrogen';
 export const DEFAULT_FALLBACK_MODEL = 'gemini-3.1-flash-lite';
+export const DEFAULT_ATTEMPT_TIMEOUT_MS = 9500;
+export const DEFAULT_TOTAL_DEADLINE_MS = 22000;
 
 export interface GeminiRuntimeConfig {
   defaultModel: string;
@@ -9,6 +11,8 @@ export interface GeminiRuntimeConfig {
   maxRetries: number;
   baseRetryDelayMs: number;
   maxJitterMs: number;
+  attemptTimeoutMs: number;
+  totalDeadlineMs: number;
 }
 
 const VALID_GEMINI_MODEL_PATTERN = /^gemini-[a-z0-9.-]{2,60}$/i;
@@ -33,6 +37,12 @@ function sanitizeGeminiModelId(
   return fallback;
 }
 
+function clampInt(raw: string | undefined, fallback: number, min: number, max: number): number {
+  const parsed = Number(raw);
+  if (!Number.isFinite(parsed)) return fallback;
+  return Math.max(min, Math.min(max, Math.trunc(parsed)));
+}
+
 export function getGeminiConfig(env: NodeJS.ProcessEnv = process.env): GeminiRuntimeConfig {
   const explicitOverride = sanitizeGeminiModelId(env.CASHLENS_GEMINI_MODEL, '');
   const configuredPrimary =
@@ -43,18 +53,28 @@ export function getGeminiConfig(env: NodeJS.ProcessEnv = process.env): GeminiRun
     DEFAULT_FALLBACK_MODEL,
     true
   );
-  const rawMaxRetries = Number(env.GEMINI_MAX_RETRIES);
-  const maxRetries =
-    Number.isFinite(rawMaxRetries) && rawMaxRetries >= 0 && rawMaxRetries <= 5
-      ? Math.trunc(rawMaxRetries)
-      : 2;
+  const maxRetries = clampInt(env.GEMINI_MAX_RETRIES, 1, 0, 3);
+  const attemptTimeoutMs = clampInt(
+    env.GEMINI_ATTEMPT_TIMEOUT_MS,
+    DEFAULT_ATTEMPT_TIMEOUT_MS,
+    500,
+    15000
+  );
+  const totalDeadlineMs = clampInt(
+    env.GEMINI_TOTAL_DEADLINE_MS,
+    DEFAULT_TOTAL_DEADLINE_MS,
+    1000,
+    25000
+  );
 
   return {
     defaultModel: configuredPrimary,
     fallbackModel: configuredFallback,
     maxRetries,
-    baseRetryDelayMs: 450,
-    maxJitterMs: 350,
+    baseRetryDelayMs: 400,
+    maxJitterMs: 250,
+    attemptTimeoutMs,
+    totalDeadlineMs,
   };
 }
 
@@ -84,6 +104,7 @@ export type GeminiErrorCategory =
   | 'billing'
   | 'daily_quota'
   | 'rate_limit'
+  | 'timeout'
   | 'transient_unavailable'
   | 'model_not_found'
   | 'bad_request'
@@ -96,6 +117,16 @@ export interface ClassifiedGeminiError {
   message: string;
   retryable: boolean;
   shouldTryFallback: boolean;
+}
+
+export class GeminiRequestTimeoutError extends Error {
+  code = 'GEMINI_REQUEST_TIMEOUT';
+  status = 504;
+
+  constructor(message = 'The AI request exceeded the allowed processing time.') {
+    super(message);
+    this.name = 'GeminiRequestTimeoutError';
+  }
 }
 
 function extractErrorText(err: unknown): { status: number | null; text: string } {
@@ -133,22 +164,31 @@ function extractErrorText(err: unknown): { status: number | null; text: string }
 }
 
 /**
- * Classifies Gemini API errors cleanly so:
- * - Auth & billing errors are distinguished from rate limits.
- * - Daily quota exhaustion is NOT retried automatically.
- * - Transient 429 RPM/TPM rate limits and 503 unavailability use bounded backoff + jitter.
+ * Classifies Gemini API errors cleanly for server logs while exposing only
+ * safe, actionable, non-internal messages to frontend users.
  */
 export function classifyGeminiError(err: unknown): ClassifiedGeminiError {
+  if (err instanceof GeminiRequestTimeoutError) {
+    return {
+      status: 504,
+      code: 'GEMINI_REQUEST_TIMEOUT',
+      category: 'timeout',
+      message: 'The AI request took too long to respond. Please try again in a moment.',
+      retryable: true,
+      shouldTryFallback: true,
+    };
+  }
+
   const { status, text } = extractErrorText(err);
   const lower = text.toLowerCase();
 
   if (text.includes('GEMINI_API_KEY_MISSING')) {
     return {
       status: 503,
-      code: 'GEMINI_API_KEY_MISSING',
+      code: 'GEMINI_SERVICE_UNAVAILABLE',
       category: 'missing_key',
       message:
-        'Gemini API key is not configured on the server. Add GEMINI_API_KEY in Settings > Secrets.',
+        'The AI service is currently unavailable. Please try again later or contact support.',
       retryable: false,
       shouldTryFallback: false,
     };
@@ -169,7 +209,7 @@ export function classifyGeminiError(err: unknown): ClassifiedGeminiError {
       code: 'GEMINI_AUTH_ERROR',
       category: 'auth',
       message:
-        'Gemini API authentication failed. Please verify GEMINI_API_KEY in Settings > Secrets.',
+        'AI service authentication failed. Please try again later or contact support.',
       retryable: false,
       shouldTryFallback: false,
     };
@@ -210,11 +250,8 @@ export function classifyGeminiError(err: unknown): ClassifiedGeminiError {
         status: 429,
         code: 'GEMINI_DAILY_QUOTA_EXHAUSTED',
         category: 'daily_quota',
-        message: isZeroLimit
-          ? 'This model is not enabled on the current free-tier quota (limit: 0). Switching to fallback or updating plan is required.'
-          : isModelFreeTierQuota
-            ? 'The primary Gemini model reached its free-tier request limit. Fallback model handling was triggered.'
-            : 'Gemini API daily quota has been exhausted. Requests are paused until the daily quota resets.',
+        message:
+          'The AI service has reached its capacity limit for now. Please try again shortly.',
         retryable: false,
         shouldTryFallback: canFallback,
       };
@@ -224,7 +261,7 @@ export function classifyGeminiError(err: unknown): ClassifiedGeminiError {
       status: 429,
       code: 'GEMINI_RATE_LIMIT',
       category: 'rate_limit',
-      message: 'Gemini API rate limit reached temporarily. Please wait a moment and try again.',
+      message: 'The AI service is busy right now. Please wait a moment and try again.',
       retryable: true,
       shouldTryFallback: true,
     };
@@ -244,7 +281,7 @@ export function classifyGeminiError(err: unknown): ClassifiedGeminiError {
       code: 'GEMINI_BILLING_ERROR',
       category: 'billing',
       message:
-        'Gemini API billing or plan issue detected. Check billing and quota status for your API key in Settings > Secrets.',
+        'The AI service is temporarily unavailable due to a service limit. Please try again later.',
       retryable: false,
       shouldTryFallback: false,
     };
@@ -261,32 +298,47 @@ export function classifyGeminiError(err: unknown): ClassifiedGeminiError {
       status: 404,
       code: 'GEMINI_MODEL_NOT_FOUND',
       category: 'model_not_found',
-      message: 'The configured Gemini model was not found or is unavailable for this API key.',
+      message: 'The AI service is temporarily unavailable. Please try again shortly.',
       retryable: false,
       shouldTryFallback: true,
     };
   }
 
-  // Transient 5xx / UNAVAILABLE / DEADLINE_EXCEEDED
+  // Timeouts / Deadline exceeded (504)
+  if (
+    status === 504 ||
+    lower.includes('gemini_request_timeout') ||
+    lower.includes('deadline_exceeded') ||
+    lower.includes('etimedout') ||
+    lower.includes('timed out') ||
+    lower.includes('aborterror')
+  ) {
+    return {
+      status: 504,
+      code: 'GEMINI_REQUEST_TIMEOUT',
+      category: 'timeout',
+      message: 'The AI request took too long to respond. Please try again in a moment.',
+      retryable: true,
+      shouldTryFallback: true,
+    };
+  }
+
+  // Transient 5xx / UNAVAILABLE
   if (
     status === 503 ||
     status === 502 ||
     status === 500 ||
-    status === 504 ||
     lower.includes('503') ||
     lower.includes('502') ||
     lower.includes('unavailable') ||
-    lower.includes('deadline_exceeded') ||
     lower.includes('overloaded') ||
-    lower.includes('econnreset') ||
-    lower.includes('etimedout')
+    lower.includes('econnreset')
   ) {
     return {
       status: 503,
       code: 'GEMINI_TEMPORARILY_UNAVAILABLE',
       category: 'transient_unavailable',
-      message:
-        'The AI model is temporarily busy due to high demand. Please try again in a moment.',
+      message: 'The AI service is temporarily busy. Please try again in a moment.',
       retryable: true,
       shouldTryFallback: true,
     };
@@ -298,7 +350,7 @@ export function classifyGeminiError(err: unknown): ClassifiedGeminiError {
       status: 400,
       code: 'GEMINI_BAD_REQUEST',
       category: 'bad_request',
-      message: 'The AI request could not be processed due to invalid input parameters.',
+      message: 'The AI request could not be processed with the provided input.',
       retryable: false,
       shouldTryFallback: false,
     };
@@ -308,7 +360,7 @@ export function classifyGeminiError(err: unknown): ClassifiedGeminiError {
     status: 500,
     code: 'GEMINI_UPSTREAM_ERROR',
     category: 'upstream_error',
-    message: 'Failed to generate AI financial analysis. Please try again.',
+    message: 'Unable to complete AI analysis right now. Please try again.',
     retryable: false,
     shouldTryFallback: false,
   };
@@ -316,8 +368,8 @@ export function classifyGeminiError(err: unknown): ClassifiedGeminiError {
 
 export function computeBackoffDelayMs(
   attempt: number,
-  baseDelayMs = 450,
-  maxJitterMs = 350,
+  baseDelayMs = 400,
+  maxJitterMs = 250,
   randomFn: () => number = Math.random
 ): number {
   const exponential = baseDelayMs * Math.pow(2, attempt);
@@ -335,31 +387,76 @@ export interface RetryExecutionOptions {
   maxRetries?: number;
   baseRetryDelayMs?: number;
   maxJitterMs?: number;
+  attemptTimeoutMs?: number;
+  totalDeadlineMs?: number;
+  deadlineAtMs?: number;
+  nowFn?: () => number;
   sleepFn?: (ms: number) => Promise<void>;
   randomFn?: () => number;
   operation?: string;
   logger?: GeminiLogger;
 }
 
+async function runWithTimeout<T>(
+  fn: (signal: AbortSignal) => Promise<T>,
+  timeoutMs: number
+): Promise<T> {
+  if (!Number.isFinite(timeoutMs) || timeoutMs <= 0) {
+    throw new GeminiRequestTimeoutError('AI request deadline exceeded before execution.');
+  }
+  const controller = new AbortController();
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  try {
+    return await Promise.race([
+      fn(controller.signal),
+      new Promise<T>((_resolve, reject) => {
+        timer = setTimeout(() => {
+          controller.abort();
+          reject(new GeminiRequestTimeoutError(`AI attempt timed out after ${timeoutMs}ms.`));
+        }, timeoutMs);
+      }),
+    ]);
+  } finally {
+    if (timer !== undefined) {
+      clearTimeout(timer);
+    }
+  }
+}
+
 /**
  * Executes a single-model Gemini operation with bounded exponential backoff + jitter
- * strictly for transient 429 rate-limit and 503 unavailability errors.
- * Daily quota exhaustion, auth, and billing errors fail fast without retrying.
+ * and strict per-attempt / total-deadline enforcement so serverless timeouts never occur.
  */
 export async function executeWithRetry<T>(
-  fn: () => Promise<T>,
+  fn: (signal: AbortSignal) => Promise<T>,
   options: RetryExecutionOptions = {}
 ): Promise<T> {
-  const maxRetries = options.maxRetries ?? 2;
-  const baseDelayMs = options.baseRetryDelayMs ?? 450;
-  const maxJitterMs = options.maxJitterMs ?? 350;
+  const maxRetries = Math.max(0, Math.min(3, options.maxRetries ?? 1));
+  const baseDelayMs = options.baseRetryDelayMs ?? 400;
+  const maxJitterMs = options.maxJitterMs ?? 250;
+  const attemptTimeoutMs = options.attemptTimeoutMs ?? DEFAULT_ATTEMPT_TIMEOUT_MS;
+  const nowFn = options.nowFn ?? (() => Date.now());
+  const deadlineAtMs =
+    options.deadlineAtMs ??
+    (options.totalDeadlineMs !== undefined ? nowFn() + options.totalDeadlineMs : undefined);
   const sleepFn = options.sleepFn ?? ((ms: number) => new Promise<void>((r) => setTimeout(r, ms)));
   const randomFn = options.randomFn ?? Math.random;
 
   let lastErr: unknown;
   for (let attempt = 0; attempt <= maxRetries; attempt += 1) {
+    const remainingBudgetMs =
+      deadlineAtMs !== undefined ? deadlineAtMs - nowFn() : attemptTimeoutMs;
+    if (deadlineAtMs !== undefined && remainingBudgetMs <= 0) {
+      throw lastErr ?? new GeminiRequestTimeoutError('Total AI request deadline exceeded.');
+    }
+
+    const callTimeoutMs =
+      deadlineAtMs !== undefined
+        ? Math.max(1, Math.min(attemptTimeoutMs, remainingBudgetMs))
+        : attemptTimeoutMs;
+
     try {
-      return await fn();
+      return await runWithTimeout(fn, callTimeoutMs);
     } catch (err) {
       lastErr = err;
       const classified = classifyGeminiError(err);
@@ -367,6 +464,13 @@ export async function executeWithRetry<T>(
         throw err;
       }
       const delayMs = computeBackoffDelayMs(attempt, baseDelayMs, maxJitterMs, randomFn);
+      if (deadlineAtMs !== undefined) {
+        const remainingAfterFailure = deadlineAtMs - nowFn();
+        // Reserve at least 50ms of execution headroom after sleeping
+        if (remainingAfterFailure - delayMs <= 50) {
+          throw err;
+        }
+      }
       await sleepFn(delayMs);
     }
   }
@@ -414,23 +518,32 @@ function sanitizeUpstreamDetail(err: unknown): string {
 }
 
 /**
- * Runs a Gemini API call using the configured primary model (`gemini-4-hydrogen` by default),
- * retrying transient 429/503 errors with bounded exponential backoff + jitter, and falling back
- * to `gemini-3.1-flash-lite` if the primary remains rate-limited/unavailable/not-found/zero-limit.
+ * Runs a Gemini API call using the configured primary model, enforcing bounded retries
+ * and a shared total deadline before trying the configured fallback model.
  */
 export async function executeGeminiWithFallback<T>(
-  runForModel: (modelName: string) => Promise<T>,
+  runForModel: (modelName: string, signal: AbortSignal) => Promise<T>,
   config: GeminiRuntimeConfig = getGeminiConfig(),
   retryOptions: RetryExecutionOptions = {}
 ): Promise<GeminiExecutionResult<T>> {
-  const effectiveMaxRetries = retryOptions.maxRetries ?? config.maxRetries;
+  const effectiveMaxRetries = Math.max(
+    0,
+    Math.min(2, retryOptions.maxRetries ?? config.maxRetries)
+  );
   const operation = retryOptions.operation ?? 'gemini-request';
   const logger: GeminiLogger = retryOptions.logger ?? console;
+  const nowFn = retryOptions.nowFn ?? (() => Date.now());
+  const totalDeadlineMs = retryOptions.totalDeadlineMs ?? config.totalDeadlineMs;
+  const attemptTimeoutMs = retryOptions.attemptTimeoutMs ?? config.attemptTimeoutMs;
+  const deadlineAtMs = retryOptions.deadlineAtMs ?? nowFn() + totalDeadlineMs;
 
   try {
-    const result = await executeWithRetry(() => runForModel(config.defaultModel), {
+    const result = await executeWithRetry((signal) => runForModel(config.defaultModel, signal), {
       ...retryOptions,
       maxRetries: effectiveMaxRetries,
+      attemptTimeoutMs,
+      deadlineAtMs,
+      nowFn,
       baseRetryDelayMs: retryOptions.baseRetryDelayMs ?? config.baseRetryDelayMs,
       maxJitterMs: retryOptions.maxJitterMs ?? config.maxJitterMs,
     });
@@ -450,23 +563,27 @@ export async function executeGeminiWithFallback<T>(
     };
     const hasDistinctFallback =
       Boolean(config.fallbackModel) && config.fallbackModel !== config.defaultModel;
+    const remainingBudgetMs = deadlineAtMs - nowFn();
 
-    if (!classified.shouldTryFallback || !hasDistinctFallback) {
+    if (!classified.shouldTryFallback || !hasDistinctFallback || remainingBudgetMs <= 50) {
       logger.warn(
-        `[Gemini] Primary model failed without fallback (${operation}): model="${config.defaultModel}", code=${classified.code}, category=${classified.category}, status=${classified.status}.`
+        `[Gemini] Primary model failed without fallback (${operation}): model="${config.defaultModel}", code=${classified.code}, category=${classified.category}, status=${classified.status}, remainingMs=${remainingBudgetMs}, detail="${primaryFailure.upstreamDetail}".`
       );
       throw new GeminiExecutionError(primaryFailure);
     }
 
     logger.warn(
-      `[Gemini] Fallback activated (${operation}): primary="${config.defaultModel}" failed (code=${classified.code}, category=${classified.category}, status=${classified.status}); attempting fallback="${config.fallbackModel}".`
+      `[Gemini] Fallback activated (${operation}): primary="${config.defaultModel}" failed (code=${classified.code}, category=${classified.category}, status=${classified.status}); attempting fallback="${config.fallbackModel}" (remainingMs=${remainingBudgetMs}).`
     );
 
     try {
-      // Try fallback model with at most 1 transient retry so we never retry indefinitely
-      const result = await executeWithRetry(() => runForModel(config.fallbackModel), {
+      // Fallback model runs with at most 1 transient retry within the remaining shared deadline
+      const result = await executeWithRetry((signal) => runForModel(config.fallbackModel, signal), {
         ...retryOptions,
         maxRetries: Math.min(1, effectiveMaxRetries),
+        attemptTimeoutMs: Math.min(attemptTimeoutMs, remainingBudgetMs),
+        deadlineAtMs,
+        nowFn,
         baseRetryDelayMs: retryOptions.baseRetryDelayMs ?? config.baseRetryDelayMs,
         maxJitterMs: retryOptions.maxJitterMs ?? config.maxJitterMs,
       });
@@ -489,7 +606,7 @@ export async function executeGeminiWithFallback<T>(
         upstreamDetail: sanitizeUpstreamDetail(fallbackErr),
       };
       logger.error(
-        `[Gemini] Fallback model failed (${operation}): primary="${config.defaultModel}" (${primaryFailure.classified.code}, status=${primaryFailure.classified.status}), fallback="${config.fallbackModel}" (${fallbackFailure.classified.code}, status=${fallbackFailure.classified.status}).`
+        `[Gemini] Fallback model failed (${operation}): primary="${config.defaultModel}" (${primaryFailure.classified.code}, status=${primaryFailure.classified.status}, detail="${primaryFailure.upstreamDetail}"), fallback="${config.fallbackModel}" (${fallbackFailure.classified.code}, status=${fallbackFailure.classified.status}, detail="${fallbackFailure.upstreamDetail}").`
       );
       throw new GeminiExecutionError(primaryFailure, fallbackFailure);
     }

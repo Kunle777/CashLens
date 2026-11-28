@@ -11,6 +11,7 @@
     font-family: var(--font-sans);
     background-color: #f7f8f6;
     color: #0f1e36;
+    overflow-x: clip;
     -webkit-font-smoothing: antialiased;
     -moz-osx-font-smoothing: grayscale;
   }
@@ -18,6 +19,7 @@
   body {
     background-color: #f7f8f6;
     color: #0f1e36;
+    overflow-x: clip;
   }
 
   h1, h2, h3, h4, .font-display {
@@ -36,8 +38,25 @@
   }
 }
 
+/* Prevent iOS Safari automatic zoom when focusing form fields on mobile viewports */
+@media (max-width: 639px) {
+  input:not([type='checkbox']):not([type='radio']):not([type='range']),
+  select,
+  textarea {
+    font-size: 16px !important;
+  }
+}
+
 .tabular-nums {
   font-variant-numeric: tabular-nums;
+}
+
+.pb-safe {
+  padding-bottom: env(safe-area-inset-bottom);
+}
+
+.pt-safe {
+  padding-top: env(safe-area-inset-top);
 }
 
 @media (prefers-reduced-motion: reduce) {

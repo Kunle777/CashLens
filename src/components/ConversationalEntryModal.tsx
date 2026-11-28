@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertTriangle,
   ArrowRight,
@@ -20,7 +20,13 @@ import {
   validateFinancialEntryCandidate,
 } from '../engine';
 import { formatCurrency } from '../lib/finance';
-import { parseApiJsonResponse, resolveApiUrl } from '../lib/apiClient';
+import {
+  DEFAULT_AI_REQUEST_TIMEOUT_MS,
+  fetchWithTimeout,
+  isAbortError,
+  parseApiJsonResponse,
+  resolveApiUrl,
+} from '../lib/apiClient';
 import { getCurrentUserIdToken } from '../lib/firebase';
 import { SETTLEMENT_PAYMENT_METHODS } from '../lib/settlement';
 import {
@@ -143,6 +149,13 @@ export function ConversationalEntryModal({
   const [lastSubmittedPrompt, setLastSubmittedPrompt] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
   const [saveError, setSaveError] = useState<string | null>(null);
+  const extractAbortRef = useRef<AbortController | null>(null);
+
+  useEffect(() => {
+    return () => {
+      extractAbortRef.current?.abort();
+    };
+  }, []);
 
   const liveValidation = useMemo(() => {
     if (!draft) return null;
@@ -173,6 +186,9 @@ export function ConversationalEntryModal({
     setLastSubmittedPrompt(trimmed);
     setExtracting(true);
     setConfirmed(false);
+    extractAbortRef.current?.abort();
+    const controller = new AbortController();
+    extractAbortRef.current = controller;
 
     const activeDraft = isClarification && draft
       ? {
@@ -188,6 +204,7 @@ export function ConversationalEntryModal({
     try {
       const isRegistered = isRegisteredBusinessId(settings.id);
       const idToken = await getCurrentUserIdToken();
+      if (controller.signal.aborted) return;
       if (isRegistered && !idToken) {
         throw new Error('Please sign in with the business owner account to extract records.');
       }
@@ -212,40 +229,55 @@ export function ConversationalEntryModal({
         };
       }
 
-      const res = await fetch(resolveApiUrl('/api/ai/extract-entry'), {
-        method: 'POST',
-        credentials: 'same-origin',
-        headers,
-        body: JSON.stringify(bodyPayload),
-      });
+      const res = await fetchWithTimeout(
+        resolveApiUrl('/api/ai/extract-entry'),
+        {
+          method: 'POST',
+          credentials: 'same-origin',
+          headers,
+          body: JSON.stringify(bodyPayload),
+          signal: controller.signal,
+        },
+        DEFAULT_AI_REQUEST_TIMEOUT_MS
+      );
 
       const data = await parseApiJsonResponse<ConversationalExtractionResponse>(
         res,
         'Could not extract structured details from statement.'
       );
 
-      setDraft(data.draft);
-      setAmountText(data.draft.amount !== null ? String(data.draft.amount) : '');
-      setMatchingInvoices(data.matchingOpenInvoices || []);
-      setHistory([
-        ...priorHistory,
-        { role: 'user', text: trimmed },
-        {
-          role: 'model',
-          text:
-            data.draft.clarificationQuestion ||
-            `Extracted ${data.draft.recordKind} draft for ${data.draft.counterparty || 'review'}.`,
-        },
-      ]);
-      if (isClarification) {
-        setClarificationReply('');
+      if (!controller.signal.aborted) {
+        setDraft(data.draft);
+        setAmountText(data.draft.amount !== null ? String(data.draft.amount) : '');
+        setMatchingInvoices(data.matchingOpenInvoices || []);
+        setHistory([
+          ...priorHistory,
+          { role: 'user', text: trimmed },
+          {
+            role: 'model',
+            text:
+              data.draft.clarificationQuestion ||
+              `Extracted ${data.draft.recordKind} draft for ${data.draft.counterparty || 'review'}.`,
+          },
+        ]);
+        if (isClarification) {
+          setClarificationReply('');
+        }
       }
     } catch (err) {
+      if (isAbortError(err) || controller.signal.aborted) {
+        return;
+      }
       setExtractError(
         err instanceof Error ? err.message : 'Unable to process conversational entry.'
       );
     } finally {
-      setExtracting(false);
+      if (extractAbortRef.current === controller) {
+        extractAbortRef.current = null;
+      }
+      if (!controller.signal.aborted) {
+        setExtracting(false);
+      }
     }
   }
 

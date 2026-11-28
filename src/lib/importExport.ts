@@ -14,10 +14,10 @@ import {
   parseToMinorUnits,
   validateFinancialEntryCandidate,
 } from '../engine';
-import { formatCurrency } from './finance';
 import type {
   Business,
   BusinessType,
+  CurrencyCode,
   Payable,
   PaymentMethod,
   Receivable,
@@ -1050,13 +1050,37 @@ export function exportTransactionsToCsv(
   triggerBrowserDownload(csv, `${safeName}-financial-report-${period}.csv`, 'text/csv;charset=utf-8;');
 }
 
-export function exportFinancialSummaryToPdf(
+export function sanitizePdfText(value: string): string {
+  return String(value ?? '')
+    .replace(/\u20a6/g, 'NGN ')
+    .replace(/[\u2013\u2014]/g, '-')
+    .replace(/[\u2018\u2019]/g, "'")
+    .replace(/[\u201c\u201d]/g, '"')
+    .replace(/\u2026/g, '...')
+    .replace(/[^\x20-\x7E]/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+export function formatPdfCurrency(amount: number, currency: CurrencyCode = 'NGN'): string {
+  const numeric = Number.isFinite(amount) ? amount : 0;
+  const absVal = Math.abs(numeric);
+  const decimals = currency === 'NGN' ? (Math.round(absVal * 100) % 100 === 0 ? 0 : 2) : 2;
+  const formattedNumber = absVal.toLocaleString('en-US', {
+    minimumFractionDigits: decimals,
+    maximumFractionDigits: decimals,
+  });
+  const sign = numeric < 0 ? '-' : '';
+  return `${sign}${currency} ${formattedNumber}`;
+}
+
+export function buildFinancialSummaryPdfDocument(
   transactions: Transaction[],
   receivables: Receivable[],
   payables: Payable[],
   settings: Business,
   period: ReportingPeriod
-): void {
+): jsPDF {
   const metrics = calculateFinancialMetrics(transactions, receivables, payables, settings, period);
   const { incomeCategories, expenseCategories } = buildCategoryBreakdown(
     transactions,
@@ -1065,24 +1089,31 @@ export function exportFinancialSummaryToPdf(
     settings,
     period
   );
-  const businessTypeLabel = BUSINESS_TYPE_TEMPLATES[settings.businessType]?.label || settings.businessType;
+  const businessTypeLabel = sanitizePdfText(
+    BUSINESS_TYPE_TEMPLATES[settings.businessType]?.label || settings.businessType
+  );
   const cur = settings.currency;
+  const safeBizName = sanitizePdfText(settings.name);
 
-  const doc = new jsPDF({ orientation: 'portrait', unit: 'pt', format: 'a4' });
+  const doc = new jsPDF({ orientation: 'portrait', unit: 'pt', format: 'a4', compress: false });
 
   doc.setFillColor(15, 41, 74);
   doc.rect(0, 0, 595, 86, 'F');
   doc.setTextColor(255, 255, 255);
   doc.setFontSize(18);
-  doc.text('CashLens AI — Financial Summary Report', 40, 38);
+  doc.text('CashLens AI - Financial Summary Report', 40, 38);
   doc.setFontSize(10);
   doc.text(
-    `${settings.name}  |  ${businessTypeLabel}  |  Currency: ${cur}${settings.isDemo ? '  |  Fictional Demo Data' : ''}`,
+    sanitizePdfText(
+      `${safeBizName} | ${businessTypeLabel} | Currency: ${cur}${settings.isDemo ? ' | Fictional Demo Data' : ''}`
+    ),
     40,
     58
   );
   doc.text(
-    `Reporting Period: ${metrics.periodLabel} (${formatDisplayDate(metrics.startDate)} – ${formatDisplayDate(metrics.endDate)})`,
+    sanitizePdfText(
+      `Reporting Period: ${metrics.periodLabel} (${formatDisplayDate(metrics.startDate)} - ${formatDisplayDate(metrics.endDate)})`
+    ),
     40,
     73
   );
@@ -1097,37 +1128,37 @@ export function exportFinancialSummaryToPdf(
     body: [
       [
         'Period Opening Cash Balance',
-        formatCurrency(metrics.openingCashBalance, cur),
-        metrics.derivations.recordedCashPosition.formula,
+        formatPdfCurrency(metrics.openingCashBalance, cur),
+        sanitizePdfText(metrics.derivations.recordedCashPosition.formula),
       ],
       [
         'Total Income (Cash Received)',
-        formatCurrency(metrics.totalMoneyReceived, cur),
+        formatPdfCurrency(metrics.totalMoneyReceived, cur),
         `${metrics.settledInflowCount} valid inflows`,
       ],
       [
         'Total Expenses (Cash Spent)',
-        formatCurrency(metrics.totalMoneySpent, cur),
+        formatPdfCurrency(metrics.totalMoneySpent, cur),
         `${metrics.settledOutflowCount} valid outflows`,
       ],
       [
         'Net Cash Movement',
-        formatCurrency(metrics.netCashMovement, cur),
+        formatPdfCurrency(metrics.netCashMovement, cur),
         'Total income minus total expenses (not profit)',
       ],
       [
         'Recorded Cash Position',
-        formatCurrency(metrics.recordedCashPosition, cur),
+        formatPdfCurrency(metrics.recordedCashPosition, cur),
         'Opening cash + net movement',
       ],
       [
         'Outstanding Receivables',
-        formatCurrency(metrics.outstandingReceivables, cur),
+        formatPdfCurrency(metrics.outstandingReceivables, cur),
         `${metrics.pendingReceivableCount} open/partial invoices`,
       ],
       [
         'Outstanding Payables',
-        formatCurrency(metrics.outstandingPayables, cur),
+        formatPdfCurrency(metrics.outstandingPayables, cur),
         `${metrics.pendingPayableCount} open/partial supplier bills`,
       ],
     ],
@@ -1147,12 +1178,12 @@ export function exportFinancialSummaryToPdf(
     body:
       expenseCategories.length > 0
         ? expenseCategories.map((c) => [
-            c.category,
+            sanitizePdfText(c.category),
             String(c.count),
-            formatCurrency(c.total, cur),
+            formatPdfCurrency(c.total, cur),
             `${c.sharePercent}%`,
           ])
-        : [['No valid expenses in selected period', '0', formatCurrency(0, cur), '0%']],
+        : [['No valid expenses in selected period', '0', formatPdfCurrency(0, cur), '0%']],
     styles: { fontSize: 9, cellPadding: 5 },
     headStyles: { fillColor: [5, 150, 105] },
     columnStyles: { 1: { halign: 'right' }, 2: { halign: 'right' }, 3: { halign: 'right' } },
@@ -1169,12 +1200,12 @@ export function exportFinancialSummaryToPdf(
     body:
       incomeCategories.length > 0
         ? incomeCategories.map((c) => [
-            c.category,
+            sanitizePdfText(c.category),
             String(c.count),
-            formatCurrency(c.total, cur),
+            formatPdfCurrency(c.total, cur),
             `${c.sharePercent}%`,
           ])
-        : [['No valid inflows in selected period', '0', formatCurrency(0, cur), '0%']],
+        : [['No valid inflows in selected period', '0', formatPdfCurrency(0, cur), '0%']],
     styles: { fontSize: 9, cellPadding: 5 },
     headStyles: { fillColor: [15, 41, 74] },
     columnStyles: { 1: { halign: 'right' }, 2: { halign: 'right' }, 3: { halign: 'right' } },
@@ -1189,6 +1220,23 @@ export function exportFinancialSummaryToPdf(
     Math.min(805, finalY + 24)
   );
 
+  return doc;
+}
+
+export function exportFinancialSummaryToPdf(
+  transactions: Transaction[],
+  receivables: Receivable[],
+  payables: Payable[],
+  settings: Business,
+  period: ReportingPeriod
+): void {
+  const doc = buildFinancialSummaryPdfDocument(
+    transactions,
+    receivables,
+    payables,
+    settings,
+    period
+  );
   const safeName = settings.name.toLowerCase().replace(/[^a-z0-9]+/g, '-');
   doc.save(`${safeName}-summary-${period}.pdf`);
 }

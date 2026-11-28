@@ -381,3 +381,275 @@ export function reconcileLinkedInvoiceOnTransactionChange(params: {
 
   return { updatedReceivables, updatedPayables };
 }
+
+export interface AtomicSettlementStore {
+  getReceivable: (receivableId: string) => Promise<Receivable | null>;
+  updateReceivable: (receivable: Receivable) => Promise<void>;
+  getPayable: (payableId: string) => Promise<Payable | null>;
+  updatePayable: (payable: Payable) => Promise<void>;
+  getTransaction: (txId: string) => Promise<Transaction | null>;
+  createTransaction: (tx: Transaction) => Promise<void>;
+  updateTransaction: (tx: Transaction) => Promise<void>;
+  deleteTransaction: (txId: string) => Promise<void>;
+}
+
+export function createSettlementTransactionId(prefix: 'tx-rec' | 'tx-pay'): string {
+  return `${prefix}-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
+}
+
+/**
+ * Atomically reads authoritative receivable + idempotency transaction state, validates
+ * settlement against server-fresh balance, and performs all writes in read-before-write order.
+ */
+export async function executeAtomicReceivableSettlement(params: {
+  store: AtomicSettlementStore;
+  receivableId: string;
+  businessId: string;
+  ownedAccounts: string[];
+  input: SettlementInput;
+  existingTransactions?: Transaction[];
+  inFlightIds?: Set<string>;
+  transactionId?: string;
+}): Promise<PreparedReceivableSettlement> {
+  const txId = params.transactionId || createSettlementTransactionId('tx-rec');
+  const [freshReceivable, existingTx] = await Promise.all([
+    params.store.getReceivable(params.receivableId),
+    params.store.getTransaction(txId),
+  ]);
+
+  if (!freshReceivable) {
+    throw new Error('Customer invoice could not be found.');
+  }
+  if (existingTx) {
+    throw new Error('This settlement payment has already been recorded.');
+  }
+
+  const prepared = prepareReceivableSettlement({
+    receivable: freshReceivable,
+    input: params.input,
+    businessId: params.businessId,
+    ownedAccounts: params.ownedAccounts,
+    existingTransactions: params.existingTransactions ?? [],
+    inFlightIds: params.inFlightIds,
+    transactionId: txId,
+  });
+
+  // Strict write phase after all reads complete (required by Firestore runTransaction)
+  await params.store.updateReceivable(prepared.updatedReceivable);
+  await params.store.createTransaction(prepared.paymentTransaction);
+  return prepared;
+}
+
+/**
+ * Atomically reads authoritative payable + idempotency transaction state, validates
+ * settlement against server-fresh balance, and performs all writes in read-before-write order.
+ */
+export async function executeAtomicPayableSettlement(params: {
+  store: AtomicSettlementStore;
+  payableId: string;
+  businessId: string;
+  ownedAccounts: string[];
+  input: SettlementInput;
+  existingTransactions?: Transaction[];
+  inFlightIds?: Set<string>;
+  transactionId?: string;
+}): Promise<PreparedPayableSettlement> {
+  const txId = params.transactionId || createSettlementTransactionId('tx-pay');
+  const [freshPayable, existingTx] = await Promise.all([
+    params.store.getPayable(params.payableId),
+    params.store.getTransaction(txId),
+  ]);
+
+  if (!freshPayable) {
+    throw new Error('Supplier bill could not be found.');
+  }
+  if (existingTx) {
+    throw new Error('This supplier payment has already been recorded.');
+  }
+
+  const prepared = preparePayableSettlement({
+    payable: freshPayable,
+    input: params.input,
+    businessId: params.businessId,
+    ownedAccounts: params.ownedAccounts,
+    existingTransactions: params.existingTransactions ?? [],
+    inFlightIds: params.inFlightIds,
+    transactionId: txId,
+  });
+
+  await params.store.updatePayable(prepared.updatedPayable);
+  await params.store.createTransaction(prepared.paymentTransaction);
+  return prepared;
+}
+
+/**
+ * Atomically saves a conversational transaction and updates its linked receivable/payable
+ * using fresh store snapshots (read-before-write).
+ */
+export async function executeAtomicConversationalLinkedSave(params: {
+  store: AtomicSettlementStore;
+  businessId: string;
+  transaction: Transaction;
+  linkedInvoiceId: string;
+}): Promise<{
+  savedTransaction: Transaction;
+  updatedReceivable: Receivable | null;
+  updatedPayable: Payable | null;
+}> {
+  const scopedTx: Transaction = {
+    ...params.transaction,
+    businessId: params.businessId,
+    linkedInvoiceId: params.linkedInvoiceId,
+  };
+
+  const payMinor = parseToMinorUnits(scopedTx.amount) ?? 0;
+  if (payMinor <= 0) {
+    throw new Error('Linked settlement amount must be greater than zero.');
+  }
+
+  // Read phase first
+  const [existingTx, freshRec, freshPay] = await Promise.all([
+    params.store.getTransaction(scopedTx.id),
+    scopedTx.type === 'income' ? params.store.getReceivable(params.linkedInvoiceId) : Promise.resolve(null),
+    scopedTx.type === 'expense' ? params.store.getPayable(params.linkedInvoiceId) : Promise.resolve(null),
+  ]);
+
+  if (existingTx) {
+    throw new Error('This transaction has already been recorded.');
+  }
+
+  let updatedReceivable: Receivable | null = null;
+  let updatedPayable: Payable | null = null;
+
+  if (scopedTx.type === 'income') {
+    if (!freshRec) {
+      throw new Error('The linked customer invoice could not be found.');
+    }
+    if (freshRec.status === 'voided') {
+      throw new Error('Voided invoices cannot be settled.');
+    }
+    const amtMinor = parseToMinorUnits(freshRec.amount) ?? 0;
+    const paidMinor = parseToMinorUnits(freshRec.amountPaid) ?? 0;
+    const remainingMinor = subMinor(amtMinor, paidMinor);
+    if (freshRec.status === 'paid' || remainingMinor <= 0) {
+      throw new Error('This customer invoice is already fully settled.');
+    }
+    if (payMinor > remainingMinor) {
+      throw new Error(
+        `Payment amount (${minorToMajor(payMinor).toLocaleString()}) cannot exceed the remaining balance (${minorToMajor(remainingMinor).toLocaleString()}).`
+      );
+    }
+    const nextPaidMinor = addMinor(paidMinor, payMinor);
+    updatedReceivable = {
+      ...freshRec,
+      businessId: params.businessId,
+      amountPaid: minorToMajor(nextPaidMinor),
+      status: nextPaidMinor >= amtMinor ? 'paid' : 'partial',
+    };
+  } else {
+    if (!freshPay) {
+      throw new Error('The linked supplier bill could not be found.');
+    }
+    if (freshPay.status === 'voided') {
+      throw new Error('Voided supplier bills cannot be settled.');
+    }
+    const amtMinor = parseToMinorUnits(freshPay.amount) ?? 0;
+    const paidMinor = parseToMinorUnits(freshPay.amountPaid) ?? 0;
+    const remainingMinor = subMinor(amtMinor, paidMinor);
+    if (freshPay.status === 'paid' || remainingMinor <= 0) {
+      throw new Error('This supplier bill is already fully settled.');
+    }
+    if (payMinor > remainingMinor) {
+      throw new Error(
+        `Payment amount (${minorToMajor(payMinor).toLocaleString()}) cannot exceed the remaining balance (${minorToMajor(remainingMinor).toLocaleString()}).`
+      );
+    }
+    const nextPaidMinor = addMinor(paidMinor, payMinor);
+    updatedPayable = {
+      ...freshPay,
+      businessId: params.businessId,
+      amountPaid: minorToMajor(nextPaidMinor),
+      status: nextPaidMinor >= amtMinor ? 'paid' : 'partial',
+    };
+  }
+
+  // Write phase after all reads
+  if (updatedReceivable) {
+    await params.store.updateReceivable(updatedReceivable);
+  }
+  if (updatedPayable) {
+    await params.store.updatePayable(updatedPayable);
+  }
+  await params.store.createTransaction(scopedTx);
+
+  return {
+    savedTransaction: scopedTx,
+    updatedReceivable,
+    updatedPayable,
+  };
+}
+
+/**
+ * Atomically saves (creates/updates) or deletes a transaction and reconciles any linked
+ * receivables or payables in the same transaction using fresh store reads.
+ */
+export async function executeAtomicTransactionWithInvoiceSync(params: {
+  store: AtomicSettlementStore;
+  mode: 'create' | 'update' | 'delete';
+  txId: string;
+  nextTx: Transaction | null;
+  businessId: string;
+  referenceToday: string;
+  fallbackLinkedIds?: string[];
+}): Promise<{
+  updatedReceivables: Receivable[];
+  updatedPayables: Payable[];
+}> {
+  const prevTx = await params.store.getTransaction(params.txId);
+  if (params.mode === 'create' && prevTx) {
+    throw new Error('This transaction has already been recorded.');
+  }
+
+  const candidateIds = new Set<string>(params.fallbackLinkedIds || []);
+  if (prevTx?.linkedInvoiceId) candidateIds.add(prevTx.linkedInvoiceId);
+  if (params.nextTx?.linkedInvoiceId) candidateIds.add(params.nextTx.linkedInvoiceId);
+
+  const ids = Array.from(candidateIds);
+  const [recResults, payResults] = await Promise.all([
+    Promise.all(ids.map((id) => params.store.getReceivable(id))),
+    Promise.all(ids.map((id) => params.store.getPayable(id))),
+  ]);
+
+  const receivables = recResults.filter((r): r is Receivable => r !== null);
+  const payables = payResults.filter((p): p is Payable => p !== null);
+
+  const { updatedReceivables, updatedPayables } = reconcileLinkedInvoiceOnTransactionChange({
+    prevTx,
+    nextTx: params.mode === 'delete' ? null : params.nextTx,
+    receivables,
+    payables,
+    referenceToday: params.referenceToday,
+  });
+
+  // Write phase after all reads complete
+  for (const rec of updatedReceivables) {
+    await params.store.updateReceivable({ ...rec, businessId: params.businessId });
+  }
+  for (const pay of updatedPayables) {
+    await params.store.updatePayable({ ...pay, businessId: params.businessId });
+  }
+
+  if (params.mode === 'delete') {
+    await params.store.deleteTransaction(params.txId);
+  } else if (params.nextTx) {
+    const scopedTx: Transaction = { ...params.nextTx, businessId: params.businessId };
+    if (params.mode === 'create') {
+      await params.store.createTransaction(scopedTx);
+    } else {
+      await params.store.updateTransaction(scopedTx);
+    }
+  }
+
+  return { updatedReceivables, updatedPayables };
+}
+

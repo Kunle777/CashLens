@@ -97,3 +97,70 @@ export async function parseApiJsonResponse<T>(
 
   return parsed as T;
 }
+
+export const DEFAULT_AI_REQUEST_TIMEOUT_MS = 27_000;
+
+export class RequestTimeoutError extends Error {
+  readonly isTimeout = true;
+
+  constructor(message = 'The AI request timed out. Please try again.') {
+    super(message);
+    this.name = 'RequestTimeoutError';
+  }
+}
+
+export function isAbortError(error: unknown): boolean {
+  if (!error || typeof error !== 'object') return false;
+  if (error instanceof RequestTimeoutError) return false;
+  const err = error as { name?: unknown };
+  return err.name === 'AbortError';
+}
+
+export async function fetchWithTimeout(
+  input: RequestInfo | URL,
+  init: RequestInit = {},
+  timeoutMs = DEFAULT_AI_REQUEST_TIMEOUT_MS
+): Promise<Response> {
+  const externalSignal = init.signal;
+  if (externalSignal?.aborted) {
+    const abortErr = new Error('The request was aborted.');
+    abortErr.name = 'AbortError';
+    throw abortErr;
+  }
+
+  const controller = new AbortController();
+  let timedOut = false;
+
+  const onExternalAbort = () => {
+    controller.abort();
+  };
+  if (externalSignal) {
+    externalSignal.addEventListener('abort', onExternalAbort, { once: true });
+  }
+
+  const boundedTimeoutMs = Math.max(1, Math.floor(timeoutMs));
+  const timer = setTimeout(() => {
+    timedOut = true;
+    controller.abort();
+  }, boundedTimeoutMs);
+
+  try {
+    return await fetch(input, {
+      ...init,
+      signal: controller.signal,
+    });
+  } catch (err) {
+    if (timedOut && !externalSignal?.aborted) {
+      throw new RequestTimeoutError(
+        'The AI service took too long to respond. Your deterministic ledger data remains accurate—please try again.'
+      );
+    }
+    throw err;
+  } finally {
+    clearTimeout(timer);
+    if (externalSignal) {
+      externalSignal.removeEventListener('abort', onExternalAbort);
+    }
+  }
+}
+
