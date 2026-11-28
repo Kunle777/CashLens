@@ -19,6 +19,7 @@ import { Sidebar } from './components/Sidebar';
 import { TopBar } from './components/TopBar';
 import { TransactionFormModal } from './components/TransactionFormModal';
 import { TransactionsPage } from './components/TransactionsPage';
+import { WorkspaceSkeleton } from './components/LoadingStates';
 import { BUSINESS_TYPE_TEMPLATES } from './data/businessTemplates';
 import {
   DEMO_BUSINESS_SETTINGS,
@@ -1603,18 +1604,7 @@ function CashLensApp() {
 
         <main className="flex-1 p-4 sm:p-6 lg:p-8 max-w-[1380px] w-full mx-auto">
           {isCloudLoading && !cloudError ? (
-            <div className="bg-white border border-slate-200/90 shadow-[0_1px_2px_rgba(15,23,42,0.03)] rounded-xl p-10 flex flex-col items-center justify-center text-center space-y-3 max-w-xl mx-auto mt-8">
-              <Loader2 className="w-7 h-7 animate-spin text-emerald-700" />
-              <h2 className="text-base font-semibold text-[#0F1E36]">
-                {authInitializing
-                  ? 'Checking session...'
-                  : 'Loading your protected business ledger...'}
-              </h2>
-              <p className="text-xs text-slate-500 max-w-sm leading-relaxed">
-                Verifying account ownership and fetching records scoped strictly to your authorized
-                business workspace.
-              </p>
-            </div>
+            <WorkspaceSkeleton section={activeSection} />
           ) : isEmptyCloudAccount && activeSection !== 'settings' ? (
             <div className="bg-white border border-slate-200/90 shadow-[0_1px_2px_rgba(15,23,42,0.03)] rounded-xl p-6 sm:p-8 max-w-xl mx-auto mt-6 space-y-5">
               <div className="flex items-start gap-3.5 pb-4 border-b border-slate-100">
@@ -1742,6 +1732,7 @@ function CashLensApp() {
             <>
               {activeSection === 'overview' && (
                 <OverviewPage
+                  key={`${activeSettings.id}-${period}`}
                   settings={activeSettings}
                   transactions={activeTransactions}
                   receivables={activeReceivables}
@@ -1796,6 +1787,7 @@ function CashLensApp() {
 
               {activeSection === 'analyst' && (
                 <AiAnalystPage
+                  key={activeSettings.id}
                   settings={activeSettings}
                   transactions={activeTransactions}
                   receivables={activeReceivables}

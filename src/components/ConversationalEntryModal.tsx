@@ -10,6 +10,7 @@ import {
   X,
 } from 'lucide-react';
 import { getAllCategoriesForBusinessType } from '../data/businessTemplates';
+import { AiRequestStatus } from './LoadingStates';
 import { isLocalPreviewBusinessId, isRegisteredBusinessId } from '../data/demoBusiness';
 import {
   addDaysISO,
@@ -511,13 +512,7 @@ export function ConversationalEntryModal({
           </form>
 
           {extracting && (
-            <div className="p-4 bg-[#F7F8F6] border border-slate-200 rounded-xl flex items-center gap-2.5 text-xs text-slate-700">
-              <RefreshCw className="w-4 h-4 animate-spin text-emerald-700 shrink-0" />
-              <span>
-                Extracting fields and checking ledger rules (transaction vs receivable vs payable
-                vs estimate)...
-              </span>
-            </div>
+            <AiRequestStatus label="Preparing your entry draft" requestPath="/api/ai/extract-entry" />
           )}
 
           {extractError && (

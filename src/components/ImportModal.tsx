@@ -423,6 +423,19 @@ export function ImportModal({
                 />
               </label>
 
+              {parsing && (
+                <div role="status" aria-live="polite" aria-busy="true" className="rounded-xl border border-slate-200 bg-white p-4 space-y-2">
+                  <span className="sr-only">Reading spreadsheet preview</span>
+                  {[0, 1, 2, 3].map((row) => (
+                    <div key={row} className="grid grid-cols-3 gap-3">
+                      <div className="h-4 rounded bg-slate-200/70 motion-safe:animate-pulse motion-reduce:animate-none" />
+                      <div className="h-4 rounded bg-slate-200/70 motion-safe:animate-pulse motion-reduce:animate-none" />
+                      <div className="h-4 rounded bg-slate-200/70 motion-safe:animate-pulse motion-reduce:animate-none" />
+                    </div>
+                  ))}
+                </div>
+              )}
+
               {duplicateFileMatch && sheet && (
                 <div className="p-4 bg-amber-50 border border-amber-300 rounded-xl space-y-3">
                   <div className="flex items-start gap-2.5">

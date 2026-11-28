@@ -12,6 +12,7 @@ import {
   Trash2,
 } from 'lucide-react';
 import { isLocalPreviewBusinessId, isRegisteredBusinessId } from '../data/demoBusiness';
+import { AiRequestStatus } from './LoadingStates';
 import {
   DEFAULT_AI_REQUEST_TIMEOUT_MS,
   fetchWithTimeout,
@@ -520,16 +521,7 @@ export function AiAnalystPage({
             ))}
 
             {loading && (
-              <div className="bg-[#F7F8F6] border border-slate-200/90 rounded-xl p-4 space-y-2.5">
-                <div className="flex items-center gap-2 text-xs font-medium text-[#0F1E36]">
-                  <RefreshCw className="w-3.5 h-3.5 animate-spin text-emerald-700 shrink-0" />
-                  <span>
-                    Retrieving relevant ledger slices and verifying deterministic calculations...
-                  </span>
-                </div>
-                <div className="h-3 bg-slate-200/70 rounded w-3/4 animate-pulse" />
-                <div className="h-3 bg-slate-200/70 rounded w-1/2 animate-pulse" />
-              </div>
+              <AiRequestStatus label="Preparing your AI Analyst response" requestPath="/api/ai/analyst" />
             )}
 
             {error && (

@@ -100,6 +100,23 @@ export async function parseApiJsonResponse<T>(
 
 export const DEFAULT_AI_REQUEST_TIMEOUT_MS = 27_000;
 
+function recordAiRequestDuration(input: RequestInfo | URL, durationMs: number): void {
+  try {
+    const rawUrl = typeof input === 'string' ? input : input instanceof URL ? input.href : input.url;
+    const path = new URL(rawUrl, window.location.origin).pathname;
+    if (!path.startsWith('/api/ai/') || !Number.isFinite(durationMs)) return;
+    const key = `cashlens:ai-duration:${path}`;
+    const previous = JSON.parse(window.localStorage.getItem(key) || '[]') as unknown;
+    const values = Array.isArray(previous)
+      ? previous.filter((value): value is number => typeof value === 'number' && value > 0 && value < 120_000)
+      : [];
+    values.push(Math.round(durationMs));
+    window.localStorage.setItem(key, JSON.stringify(values.slice(-20)));
+  } catch {
+    // Timing is optional telemetry; storage restrictions must not affect the AI request.
+  }
+}
+
 export class RequestTimeoutError extends Error {
   readonly isTimeout = true;
 
@@ -139,16 +156,19 @@ export async function fetchWithTimeout(
   }
 
   const boundedTimeoutMs = Math.max(1, Math.floor(timeoutMs));
+  const startedAt = Date.now();
   const timer = setTimeout(() => {
     timedOut = true;
     controller.abort();
   }, boundedTimeoutMs);
 
   try {
-    return await fetch(input, {
+    const response = await fetch(input, {
       ...init,
       signal: controller.signal,
     });
+    if (response.ok) recordAiRequestDuration(input, Date.now() - startedAt);
+    return response;
   } catch (err) {
     if (timedOut && !externalSignal?.aborted) {
       throw new RequestTimeoutError(

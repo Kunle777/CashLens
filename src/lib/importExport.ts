@@ -1164,7 +1164,7 @@ export function buildFinancialSummaryPdfDocument(
     ],
     styles: { fontSize: 9, cellPadding: 6 },
     headStyles: { fillColor: [15, 41, 74] },
-    columnStyles: { 1: { halign: 'right', fontStyle: 'bold' } },
+    columnStyles: { 1: { halign: 'right', fontStyle: 'bold', minCellWidth: 90 } },
   });
 
   const afterSummaryY = (doc as unknown as { lastAutoTable?: { finalY: number } }).lastAutoTable?.finalY ?? 330;

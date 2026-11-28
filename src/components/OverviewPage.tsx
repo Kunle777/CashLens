@@ -38,6 +38,7 @@ import {
 } from '../lib/finance';
 import { isLocalPreviewBusinessId, isRegisteredBusinessId } from '../data/demoBusiness';
 import { isAbortError } from '../lib/apiClient';
+import { AiRequestStatus } from './LoadingStates';
 import { getCurrentUserIdToken } from '../lib/firebase';
 import {
   buildWeeklyInsightFingerprint,
@@ -626,13 +627,7 @@ export function OverviewPage({
               </button>
             </div>
 
-            {insightLoading && (
-              <div className="py-6 space-y-3" aria-busy="true">
-                <div className="h-4 bg-slate-100 rounded w-3/4 animate-pulse" />
-                <div className="h-3 bg-slate-100 rounded w-full animate-pulse" />
-                <div className="h-3 bg-slate-100 rounded w-5/6 animate-pulse" />
-              </div>
-            )}
+            {insightLoading && !insight && <div className="py-4"><AiRequestStatus label="Preparing your weekly insight" requestPath="/api/ai/weekly-insight" /></div>}
 
             {!insightLoading && insightError && (
               <div className="py-5 space-y-2">
@@ -647,7 +642,7 @@ export function OverviewPage({
               </div>
             )}
 
-            {!insightLoading && !insightError && insight && (
+            {!insightError && insight && (
               <div className="mt-4 space-y-4">
                 {insightStale && (
                   <div className="px-3 py-2 rounded-lg bg-amber-50/80 border border-amber-200/80 text-[11px] text-amber-900 flex items-center justify-between gap-2">
