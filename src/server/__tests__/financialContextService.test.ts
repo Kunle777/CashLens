@@ -6,7 +6,7 @@ import {
   resolveQuestionIntentAndPeriod,
   retrieveScopedBusinessLedger,
 } from '../financialContextService';
-import { buildDeterministicAnalystAnswer, classifyAnalystIntent, resolveAnalystQuestion } from '../deterministicAnalyst';
+import { buildDeterministicAnalystAnswer, classifyAnalystIntent, getActiveAnalystTopic, isAmbiguousAnalystFollowUp, resolveAnalystQuestion } from '../deterministicAnalyst';
 
 test('resolveQuestionIntentAndPeriod detects explicit month, last month, this week, 90d, ytd, and fallback', () => {
   const oct = resolveQuestionIntentAndPeriod(
@@ -336,4 +336,248 @@ test('retrieveScopedBusinessLedger handles local-preview workspaces and sanitize
   assert.equal(editedDemoLedger.dataSource, 'validated_workspace_snapshot');
   assert.equal(editedDemoLedger.business.openingCashBalance, 5000000);
   assert.equal(editedDemoLedger.transactions[0].amount, 999999);
+});
+
+test('Analyst classifies ordinary SME expressions across topics and plurals', () => {
+  assert.equal(classifyAnalystIntent('Explain my cash movement.'), 'explanation');
+  assert.equal(classifyAnalystIntent('Show my receivables.'), 'receivables');
+  assert.equal(classifyAnalystIntent('Show my receivable.'), 'receivables');
+  assert.equal(classifyAnalystIntent('How much do customers owe me?'), 'receivables');
+  assert.equal(classifyAnalystIntent('How much are customers owing?'), 'receivables');
+  assert.equal(classifyAnalystIntent('What do I owe suppliers?'), 'payables');
+  assert.equal(classifyAnalystIntent('What do I owe?'), 'payables');
+  assert.equal(classifyAnalystIntent('Why is my cash reducing?'), 'cash_flow');
+  assert.equal(classifyAnalystIntent('What are my biggest expenses?'), 'expenses');
+  assert.equal(classifyAnalystIntent('Compare this month with last month.'), 'comparison');
+  assert.equal(classifyAnalystIntent('What should I improve?'), 'recommendations');
+  assert.equal(classifyAnalystIntent('How can I improve this?'), 'recommendations');
+});
+
+test('Analyst resolves short follow-ups against the prior user topic', () => {
+  const expensesHistory = [{ role: 'user' as const, text: 'What are my biggest expenses?' }];
+  assert.match(
+    resolveAnalystQuestion('Like what?', expensesHistory),
+    /follow-up \("Like what\?"\) about recorded expenses and spending/
+  );
+  assert.match(
+    resolveAnalystQuestion('Why?', [{ role: 'user' as const, text: 'Why is my cash position reducing?' }]),
+    /follow-up about cash flow and the change in recorded cash/
+  );
+  assert.match(
+    resolveAnalystQuestion('Tell me more.', expensesHistory),
+    /leading items or figures for recorded expenses and spending/
+  );
+  assert.match(
+    resolveAnalystQuestion('Explain that.', expensesHistory),
+    /Explain recorded expenses and spending again in simpler everyday language/
+  );
+  assert.equal(isAmbiguousAnalystFollowUp('Like what?', []), true);
+  assert.equal(isAmbiguousAnalystFollowUp('Why?', []), true);
+  assert.equal(isAmbiguousAnalystFollowUp('Tell me more.', []), true);
+  assert.equal(isAmbiguousAnalystFollowUp('Like what?', expensesHistory), false);
+  assert.equal(isAmbiguousAnalystFollowUp('Why is my cash reducing?', []), false);
+  assert.equal(getActiveAnalystTopic([{ role: 'model', text: 'Cash fell because a customer delayed payment.' }]), null);
+  assert.doesNotMatch(
+    resolveAnalystQuestion('Like what?', [
+      ...expensesHistory,
+      { role: 'model', text: 'Profit was 5M last month.' },
+    ]),
+    /5M|Profit was/
+  );
+});
+
+test('deterministic Analyst compares periods with exact deltas and snapshot disclosure', async () => {
+  const ledger = await retrieveScopedBusinessLedger({ businessId: DEMO_BUSINESS_ID });
+  const { scopedContext } = buildQuestionFinancialContext({
+    ledger, question: 'Compare this month with last month.', selectedPeriod: '30d', referenceToday: REFERENCE_TODAY,
+  });
+  const period = scopedContext.resolvedPeriod as { label: string; comparisonPeriodLabel: string };
+  const answer = buildDeterministicAnalystAnswer(scopedContext, 'Compare this month with last month.');
+  assert.ok(answer.directAnswer.includes(period.label));
+  assert.ok(answer.directAnswer.includes(period.comparisonPeriodLabel));
+  assert.match(answer.directAnswer, /you collected .+ vs .+ and spent .+ vs .+\./);
+  assert.match(answer.explanation, /compared with .+\./);
+  assert.match(answer.explanation, /point-in-time balances, not period totals/);
+  assert.match(answer.explanation, /We can see what customers currently owe and what the business currently owes suppliers, but there is no previous-period snapshot available/);
+  assert.doesNotMatch([answer.directAnswer, answer.explanation].join(' '), /receivables (increased|decreased|rose|fell)/i);
+});
+
+test('reporting periods resolve with exact boundaries and honest comparison labels', () => {
+  const compare = resolveQuestionIntentAndPeriod('Compare this month with last month.', '30d', DEMO_TRANSACTIONS, '2026-11-24');
+  assert.equal(compare.periodWindow.standardPeriod, 'this_month');
+  assert.equal(compare.periodWindow.label, 'This Month');
+  assert.equal(compare.periodWindow.startDate, '2026-11-01');
+  assert.equal(compare.periodWindow.endDate, '2026-11-24');
+  assert.equal(compare.periodWindow.previousLabel, 'Prior Month (Same Span)');
+  assert.equal(compare.periodWindow.previousStartDate, '2026-10-01');
+  assert.equal(compare.periodWindow.previousEndDate, '2026-10-24');
+  assert.equal(compare.periodWindow.inferredFromQuestion, true);
+  const rolling = resolveQuestionIntentAndPeriod('How much did I collect?', '30d', DEMO_TRANSACTIONS, '2026-11-24');
+  assert.equal(rolling.periodWindow.label, 'Last 30 Days');
+  assert.equal(rolling.periodWindow.startDate, '2026-10-26');
+  assert.equal(rolling.periodWindow.endDate, '2026-11-24');
+  assert.doesNotMatch(rolling.periodWindow.label, /November/);
+});
+
+test('deterministic Analyst explains cash movement with collections, spending and categories', async () => {
+  const ledger = await retrieveScopedBusinessLedger({ businessId: DEMO_BUSINESS_ID });
+  const { scopedContext } = buildQuestionFinancialContext({
+    ledger, question: 'Explain my cash movement', selectedPeriod: '30d', referenceToday: REFERENCE_TODAY,
+  });
+  const answer = buildDeterministicAnalystAnswer(scopedContext, 'Explain my cash movement');
+  assert.match(answer.directAnswer, /collected .+ and paid .+ in expenses.+net cash movement of/);
+  assert.match(answer.explanation, /largest recorded spending areas were/);
+  assert.match(answer.explanation, /counts issued invoices, while .+ counts money actually received/);
+  assert.match(answer.explanation, /do not establish profit/);
+  assert.ok(answer.relevantFigures.length <= 3);
+});
+
+test('deterministic Analyst answers multi-factor interaction questions without collapsing to one metric', async () => {
+  const ledger = await retrieveScopedBusinessLedger({ businessId: DEMO_BUSINESS_ID });
+  const question = 'Investigate how cash flow, receivables and supplier obligations interact across the last two reporting periods.';
+  const { scopedContext } = buildQuestionFinancialContext({
+    ledger, question, selectedPeriod: '30d', referenceToday: REFERENCE_TODAY,
+  });
+  const answer = buildDeterministicAnalystAnswer(scopedContext, question);
+  assert.match(answer.directAnswer, /Comparing .+ with .+/);
+  const allText = [answer.directAnswer, answer.explanation].join(' ');
+  assert.match(allText, /collected .+ vs .+/);
+  assert.match(allText, /spent .+ vs .+/);
+  assert.match(allText, /Outstanding customer invoices total/);
+  assert.match(allText, /unpaid supplier bills total/);
+  assert.match(allText, /no previous-period snapshot available/);
+  assert.match(allText, /recorded cash moved by/);
+  assert.ok(answer.relevantFigures.some((fig) => fig.label === 'Customers still owe'));
+  assert.ok(answer.relevantFigures.some((fig) => fig.label === 'Bills still to pay'));
+});
+
+test('deterministic Analyst never equates invoice sales with cash collected', async () => {
+  const ledger = await retrieveScopedBusinessLedger({ businessId: DEMO_BUSINESS_ID });
+  const { scopedContext } = buildQuestionFinancialContext({
+    ledger, question: 'What were my invoice sales?', selectedPeriod: '30d', referenceToday: REFERENCE_TODAY,
+  });
+  const answer = buildDeterministicAnalystAnswer(scopedContext, 'What were my invoice sales?');
+  assert.match([answer.directAnswer, answer.explanation].join(' '), /Sales recorded through invoices/);
+  const salesFigure = answer.relevantFigures.find((fig) => fig.label === 'Invoice sales recorded');
+  assert.ok(salesFigure);
+  assert.match(salesFigure.basis, /not the same as cash collected/);
+});
+
+test('deterministic recommendations name specific overdue invoices as suggestions', async () => {
+  const ledger = await retrieveScopedBusinessLedger({ businessId: DEMO_BUSINESS_ID });
+  const { scopedContext } = buildQuestionFinancialContext({
+    ledger, question: 'How can I improve collections?', selectedPeriod: '30d', referenceToday: REFERENCE_TODAY,
+  });
+  const answer = buildDeterministicAnalystAnswer(scopedContext, 'How can I improve collections?');
+  assert.match(answer.directAnswer, /suggested checks/);
+  assert.match(answer.directAnswer, /Consider following up .+ on the recorded overdue balance of/);
+  assert.doesNotMatch(answer.directAnswer, /will pay|promised|guarantee/i);
+  assert.match(answer.practicalNextConsideration, /^Consider /);
+});
+
+test('deterministic fallback discloses partial evidence instead of inventing figures', () => {
+  const answer = buildDeterministicAnalystAnswer({
+    resolvedPeriod: { label: 'Last 30 Days', comparisonPeriodLabel: 'Previous 30-Day Period' },
+    coreCashMetrics: { totalIncomeReceivedInPeriod: '₦600' },
+    dataCompleteness: { summary: 'x', issues: [] },
+  }, 'Compare this month with last month.');
+  assert.match(answer.directAnswer, /previous-period figures are unavailable for comparison/);
+  assert.doesNotMatch(answer.explanation, /increased by|decreased by|changed by/);
+  assert.doesNotMatch([answer.directAnswer, answer.explanation].join(' '), /₦0\b/);
+});
+
+test('deterministic answers cite only figures present in the authorized context', async () => {
+  const ledger = await retrieveScopedBusinessLedger({ businessId: DEMO_BUSINESS_ID });
+  for (const question of [
+    'Investigate how cash flow, receivables and supplier obligations interact across the last two reporting periods.',
+    'Explain my cash movement',
+    'Compare this month with last month.',
+  ]) {
+    const { scopedContext } = buildQuestionFinancialContext({
+      ledger, question, selectedPeriod: '30d', referenceToday: REFERENCE_TODAY,
+    });
+    const answer = buildDeterministicAnalystAnswer(scopedContext, question);
+    const contextJson = JSON.stringify(scopedContext);
+    for (const fig of answer.relevantFigures) {
+      assert.ok(contextJson.includes(fig.value), `${question}: figure "${fig.label}=${fig.value}" not in context`);
+    }
+    const amounts = `${answer.directAnswer} ${answer.explanation}`.match(/₦[\d,]+(?:\.\d+)?/g) || [];
+    for (const amount of amounts) {
+      assert.ok(contextJson.includes(amount), `${question}: prose amount ${amount} not in context`);
+    }
+  }
+});
+
+test('deterministic Analyst reaches receivables and payables content for ordinary owe wordings', async () => {
+  const ledger = await retrieveScopedBusinessLedger({ businessId: DEMO_BUSINESS_ID });
+  const cases: Array<[string, RegExp]> = [
+    ['Show my receivables.', /largest recorded unpaid balances/],
+    ['What do I owe suppliers?', /unpaid supplier bills/],
+    ['What do I owe?', /unpaid supplier bills/],
+  ];
+  for (const [question, expected] of cases) {
+    const { scopedContext } = buildQuestionFinancialContext({
+      ledger, question, selectedPeriod: '30d', referenceToday: REFERENCE_TODAY,
+    });
+    const answer = buildDeterministicAnalystAnswer(scopedContext, question);
+    assert.match(answer.directAnswer, expected);
+    assert.doesNotMatch(answer.directAnswer, /^For .* you collected .* spent .* and had cash movement/);
+  }
+});
+
+test('deterministic sales, collections and expense emphasis is preserved', async () => {
+  const ledger = await retrieveScopedBusinessLedger({ businessId: DEMO_BUSINESS_ID });
+  const answerFor = (question: string) => {
+    const { scopedContext } = buildQuestionFinancialContext({
+      ledger, question, selectedPeriod: '30d', referenceToday: REFERENCE_TODAY,
+    });
+    return buildDeterministicAnalystAnswer(scopedContext, question);
+  };
+  assert.match(answerFor('How much did I collect?').directAnswer, /^You collected .* in cash/);
+  assert.match(answerFor('What were my invoice sales?').directAnswer, /^Sales recorded through invoices/);
+  assert.match(answerFor('Show me collections.').directAnswer, /You collected/);
+  assert.match(answerFor('What are my biggest expenses?').directAnswer, /Your biggest recorded expenses/);
+});
+
+test('deterministic recommendations lead for improvement requests with expense history', async () => {
+  const ledger = await retrieveScopedBusinessLedger({ businessId: DEMO_BUSINESS_ID });
+  const history = [{ role: 'user' as const, text: 'What are my largest expenses?' }];
+  for (const question of ['How can I improve this?', 'How can I reduce my spending?']) {
+    const resolved = resolveAnalystQuestion(question, history);
+    const { scopedContext } = buildQuestionFinancialContext({
+      ledger, question: resolved, selectedPeriod: '30d', referenceToday: REFERENCE_TODAY,
+    });
+    const answer = buildDeterministicAnalystAnswer(scopedContext, resolved);
+    assert.match(answer.directAnswer, /^Here are suggested checks/);
+    assert.match(answer.practicalNextConsideration, /^Consider /);
+    assert.doesNotMatch(answer.directAnswer, /Your biggest recorded expenses/);
+  }
+  const { scopedContext } = buildQuestionFinancialContext({
+    ledger, question: 'What are my largest expenses?', selectedPeriod: '30d', referenceToday: REFERENCE_TODAY,
+  });
+  const plain = buildDeterministicAnalystAnswer(scopedContext, 'What are my largest expenses?');
+  assert.match(plain.directAnswer, /Your biggest recorded expenses/);
+  assert.doesNotMatch(plain.directAnswer, /suggested checks/);
+});
+
+test('deterministic recommendations disclose insufficient evidence instead of inventing advice', () => {
+  const answer = buildDeterministicAnalystAnswer({
+    resolvedPeriod: { label: 'Last 30 Days', comparisonPeriodLabel: 'Previous 30-Day Period' },
+    coreCashMetrics: { totalIncomeReceivedInPeriod: '₦600' },
+    dataCompleteness: { summary: 'x', issues: [] },
+  }, 'How can I improve collections?');
+  assert.match(answer.directAnswer, /do not have enough current records/);
+  assert.doesNotMatch(answer.directAnswer, /₦[\d,]+/);
+  assert.match(answer.practicalNextConsideration, /do not have enough current records/);
+});
+
+test('deterministic record notes flag anomalies as review items, never fraud findings', async () => {
+  const ledger = await retrieveScopedBusinessLedger({ businessId: DEMO_BUSINESS_ID });
+  const { scopedContext } = buildQuestionFinancialContext({
+    ledger, question: 'Why is my cash position reducing?', selectedPeriod: '30d', referenceToday: REFERENCE_TODAY,
+  });
+  assert.ok('anomaliesRequiringReview' in scopedContext);
+  const answer = buildDeterministicAnalystAnswer(scopedContext, 'Why is my cash position reducing?');
+  assert.match(answer.missingInfoOrAssumptions, /flagged \d+ items? for review/);
+  assert.match(answer.missingInfoOrAssumptions, /not findings of fraud or error/);
 });

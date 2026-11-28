@@ -1,10 +1,12 @@
-import type { AnalystFigureItem, AnalystStructuredAnswer } from '../types/finance.ts';
+import type { AnalystEvidenceItem, AnalystFigureItem, AnalystStructuredAnswer } from '../types/finance.ts';
 
 export interface AnalystMetricEvidence {
   metricId: string;
   label: string;
   value: string;
   unit: 'NGN' | 'percent';
+  /** Period totals accumulate over the date window; snapshots are point-in-time balances. */
+  kind: 'period_total' | 'snapshot';
   currencyCode: string;
   periodLabel: string;
   periodStartDate: string;
@@ -16,6 +18,7 @@ export interface AnalystMetricEvidence {
 type ObjectValue = Record<string, unknown>;
 const asObject = (value: unknown): ObjectValue => value && typeof value === 'object' && !Array.isArray(value) ? value as ObjectValue : {};
 const asText = (value: unknown): string => typeof value === 'string' ? value : '';
+const asArray = (value: unknown): unknown[] => Array.isArray(value) ? value : [];
 const money = (value: unknown): string => {
   const text = asText(value);
   return !text || /^unavailable\b/i.test(text) ? '' : text;
@@ -37,6 +40,10 @@ export function buildAnalystMetricEvidence(contextValue: Record<string, unknown>
   const prevLabel = asText(period.comparisonPeriodLabel);
   const referenceDate = asText(context.referenceToday) || end;
   const items: AnalystMetricEvidence[] = [];
+  const current = { label, start, end };
+  const previous = { label: prevLabel, start: prevStart, end: prevEnd };
+  const snapshot = { label: `As of ${referenceDate}`, start: referenceDate, end: referenceDate };
+
   const add = (metricId: string, title: string, value: unknown, unit: 'NGN' | 'percent', range: {
     label: string; start: string; end: string;
   }, denominatorMetricId?: string, deltaMetricId?: string) => {
@@ -45,16 +52,13 @@ export function buildAnalystMetricEvidence(contextValue: Record<string, unknown>
       : money(value);
     if (!formatted || !range.start || !range.end) return;
     items.push({
-      metricId, label: title, value: formatted, unit, currencyCode,
+      // Snapshot metrics always share the single as-of reference-date range object.
+      metricId, label: title, value: formatted, unit, kind: range === snapshot ? 'snapshot' : 'period_total', currencyCode,
       periodLabel: range.label, periodStartDate: range.start, periodEndDate: range.end,
       ...(denominatorMetricId ? { denominatorMetricId } : {}),
       ...(deltaMetricId ? { deltaMetricId } : {}),
     });
   };
-  const current = { label, start, end };
-  const previous = { label: prevLabel, start: prevStart, end: prevEnd };
-  const snapshot = { label: `As of ${referenceDate}`, start: referenceDate, end: referenceDate };
-
   add('cash_collections.current', 'Cash collected', core.totalIncomeReceivedInPeriod, 'NGN', current);
   add('invoice_sales.current', 'Sales recorded through invoices', core.recordedInvoiceSalesInPeriod, 'NGN', current);
   add('expenses_paid.current', 'Expenses paid', core.totalExpensesPaidInPeriod, 'NGN', current);
@@ -121,6 +125,159 @@ function sameValue(claim: string, evidence: AnalystMetricEvidence): boolean {
   return actual !== null && expected !== null && Math.abs(actual - expected) < 0.005;
 }
 
+const ILLUSTRATIVE_MARKERS: RegExp[] = [
+  /\bhypothetic\w*\b/i,
+  /\billustrat\w*\b/i,
+  /\bassum(?:e|es|ed|ing|ption)\b/i,
+  /\bsuppos\w*\b/i,
+  /\bfor example\b/i,
+  /\bfor instance\b/i,
+  /\be\.g\./i,
+  /\bscenario\b/i,
+  /\bproject(?:ed|ion)\b/i,
+  /\bwhat[-\s]?if\b/i,
+  /\bimagine\b/i,
+  /\bif\b/i,
+];
+
+const RECOMMENDATION_MARKERS: RegExp[] = [
+  /\bsuggest\w*\b/i,
+  /\brecommend\w*\b/i,
+  /\bconsider\w*\b/i,
+  /\billustrat\w*\b/i,
+  /\bfor example\b/i,
+  /\bfor instance\b/i,
+  /\be\.g\./i,
+  /\bcondition(?:al)?\b/i,
+  /\bif\b/i,
+  /\bcould\b/i,
+  /\btry\b/i,
+  /\baim(?:ing|s)?\b/i,
+  /\btarget(?:ing|s|ed)?\b/i,
+  /\bset aside\b/i,
+  /\bput aside\b/i,
+  /\ballocat\w+\b/i,
+  /\bbudget\w*\b/i,
+  /\bsav(?:e|ing|ings)\b/i,
+  /\bplan to\b/i,
+  /\bwork toward?s?\b/i,
+];
+
+const EXCLUSION_MARKERS: RegExp[] = [
+  /\bexclud\w*\b/i,
+  /\bomit\w*\b/i,
+  /\bomission\b/i,
+  /\bvoid\w*\b/i,
+  /\binternal transfer\b/i,
+  /\bnot included\b/i,
+  /\bnot counted\b/i,
+  /\boutside (?:the )?totals\b/i,
+  /\bseparate from\b/i,
+  /\bnot part of\b/i,
+];
+
+const REVIEW_MARKERS: RegExp[] = [
+  /\banomal\w*\b/i,
+  /\bunusu\w*\b/i,
+  /\bduplicat\w*\b/i,
+  /\bflag\w*\b/i,
+  /\breview\b/i,
+  /\battention\b/i,
+  /\bwatch\b/i,
+  /\bsuspicious\b/i,
+  /\bdata quality\b/i,
+  /\bpossible error\b/i,
+];
+
+function containsMarker(sentence: string, markers: RegExp[]): boolean {
+  return markers.some((pattern) => pattern.test(sentence));
+}
+
+function sentenceAround(value: string, offset: number): string {
+  const sentenceStart = Math.max(value.lastIndexOf('.', offset), value.lastIndexOf('!', offset), value.lastIndexOf('?', offset), value.lastIndexOf('\n', offset)) + 1;
+  const sentenceEndCandidates = ['.', '!', '?', '\n'].map((mark) => value.indexOf(mark, offset)).filter((index) => index >= 0);
+  return value.slice(sentenceStart, sentenceEndCandidates.length ? Math.min(...sentenceEndCandidates) : value.length);
+}
+
+const MONEY_PRESENCE_PATTERN = /(?:\bNGN\b|₦|\$)\s*[+-]?\d[\d,]*(?:\.\d+)?\s*[kmb]?|\b[+-]?\d{1,3}(?:,\d{3})+(?:\.\d+)?\b|\b[+-]?\d+(?:\.\d+)?\s*[kmb]\b/i;
+const PERCENTAGE_PRESENCE_PATTERN = /\b[+-]?\d+(?:\.\d+)?%/;
+
+function extractSentenceMoneyAmounts(sentence: string): Array<{ raw: string; amount: number }> {
+  const found: Array<{ raw: string; amount: number }> = [];
+  const patterns = [
+    /(?:\bNGN\b|₦|\$)\s*([+-]?\d[\d,]*(?:\.\d+)?)\s*([kmb])?/gi,
+    /\b([+-]?\d{1,3}(?:,\d{3})+(?:\.\d+)?)\b/g,
+    /\b([+-]?\d+(?:\.\d+)?)\s*([kmb])\b/gi,
+  ];
+  for (const pattern of patterns) {
+    for (const match of sentence.matchAll(pattern)) {
+      const amount = Number(match[1].replace(/,/g, '')) * (
+        match[2]?.toLowerCase() === 'k' ? 1_000 : match[2]?.toLowerCase() === 'm' ? 1_000_000 : match[2]?.toLowerCase() === 'b' ? 1_000_000_000 : 1
+      );
+      if (Number.isFinite(amount)) found.push({ raw: match[0], amount });
+    }
+  }
+  return found;
+}
+
+function buildExcludedAmountEvidence(contextValue: Record<string, unknown>): number[] {
+  const items = asObject(contextValue).excludedTransactionsInPeriod;
+  if (!Array.isArray(items)) return [];
+  const amounts: number[] = [];
+  for (const item of items) {
+    const parsed = parseNumeric(asText(asObject(item).amount), 'NGN');
+    if (parsed !== null) amounts.push(parsed);
+  }
+  return amounts;
+}
+
+function buildAnomalyAmountEvidence(contextValue: Record<string, unknown>): number[] {
+  const section = asObject(contextValue).anomaliesRequiringReview;
+  if (section === undefined) return [];
+  return extractSentenceMoneyAmounts(JSON.stringify(section)).map((entry) => entry.amount);
+}
+
+function sentenceAllowsExcludedAmount(sentence: string, amount: number, excludedAmounts: number[]): boolean {
+  if (!containsMarker(sentence, EXCLUSION_MARKERS)) return false;
+  return excludedAmounts.some((allowed) => Math.abs(allowed - amount) < 0.005);
+}
+
+function sentenceAllowsAnomalyAmount(sentence: string, amount: number, anomalyAmounts: number[]): boolean {
+  if (!containsMarker(sentence, REVIEW_MARKERS)) return false;
+  return anomalyAmounts.some((allowed) => Math.abs(allowed - amount) < 0.005);
+}
+
+/**
+ * Validates a segregated advisory field (recommendations or illustrative
+ * assumptions). Numbers are allowed only in sentences that explicitly label
+ * them as suggested/illustrative/conditional, use the business currency, and
+ * any unknown date is likewise labelled. Verified-field rules still apply
+ * everywhere else, so labelled advice can never satisfy ledger verification.
+ */
+function validateLabeledNumbersField(
+  field: string,
+  markers: RegExp[],
+  currencyCode: string,
+  contextText: string
+): boolean {
+  if (!field) return true;
+  const sentences = field.split(/(?<=[.!?\n])\s+/);
+  for (const sentence of sentences) {
+    const hasMoney = MONEY_PRESENCE_PATTERN.test(sentence);
+    const hasPercentage = PERCENTAGE_PRESENCE_PATTERN.test(sentence);
+    const dateMatches = sentence.match(/\b\d{4}-\d{2}-\d{2}\b/g) || [];
+    const unknownDates = dateMatches.filter((date) => !contextText.includes(date));
+    if (!hasMoney && !hasPercentage && unknownDates.length === 0) continue;
+    if (hasMoney) {
+      for (const entry of extractSentenceMoneyAmounts(sentence)) {
+        if (!currencyClaimMatchesContext(entry.raw, currencyCode)) return false;
+      }
+    }
+    if (!containsMarker(sentence, markers)) return false;
+  }
+  return true;
+}
+
 const CLAIM_METRIC_PATTERNS: Array<{ ids: string[]; pattern: RegExp }> = [
   { ids: ['invoice_sales.current', 'invoice_sales.previous', 'invoice_sales.change', 'invoice_sales.change_percent'], pattern: /\b(?:invoice sales|sales recorded through invoices|recorded invoice sales|sales recorded)\b/i },
   { ids: ['cash_collections.current', 'cash_collections.previous', 'cash_collections.change', 'cash_collections.change_percent'], pattern: /\b(?:cash collected|cash collections?|money received|collected in cash|cash receipts?)\b/i },
@@ -163,6 +320,8 @@ function claimIdsNearOffset(value: string, offset: number, evidence: AnalystMetr
   return [...new Set(positions.filter((item) => item.distance === nearest).map((item) => item.id))];
 }
 
+const ORDINARY_WORD_MONTHS = new Set(['May', 'March']);
+
 function hasWrongMonthOnlyLabel(answerText: string, startDate: string, endDate: string): boolean {
   const months = ['January', 'February', 'March', 'April', 'May', 'June', 'July', 'August', 'September', 'October', 'November', 'December'];
   const [startYear, startMonth, startDay] = startDate.split('-').map(Number);
@@ -173,10 +332,15 @@ function hasWrongMonthOnlyLabel(answerText: string, startDate: string, endDate: 
   for (const month of months) {
     const expression = new RegExp(`\\b${month}(?:\\s+\\d{4})?\\b`, 'gi');
     for (const match of answerText.matchAll(expression)) {
+      const token = (match[0].split(/\s+/)[0] ?? '').trim();
+      if (ORDINARY_WORD_MONTHS.has(month) && token === token.toLowerCase()) continue;
       const start = Math.max(0, (match.index ?? 0) - 4);
       const end = Math.min(answerText.length, (match.index ?? 0) + match[0].length + 5);
       const nearby = answerText.slice(start, end);
-      if (!/\b\d{1,2}\b/.test(nearby)) return true;
+      if (/\b\d{1,2}\b/.test(nearby)) continue;
+      const sentence = sentenceAround(answerText, match.index ?? 0);
+      if (!MONEY_PRESENCE_PATTERN.test(sentence) && !PERCENTAGE_PRESENCE_PATTERN.test(sentence)) continue;
+      return true;
     }
   }
   return false;
@@ -225,36 +389,46 @@ export function isAnalystResponseGrounded(
     selectedIds.add(metricId);
   }
 
-  const responseFields = [answer.directAnswer, answer.explanation, answer.missingInfoOrAssumptions, answer.practicalNextConsideration];
-  const responseText = responseFields.join(' ');
-  if (hasWrongMonthOnlyLabel(responseText, start, end)) return false;
-  if (unsupportedCausalClaim(responseText, evidence)) return false;
-  const datesInAnswer = responseText.match(/\b\d{4}-\d{2}-\d{2}\b/g) || [];
+  const illustrativeText = answer.illustrativeAssumptions || '';
+  const verifiedFields = [answer.directAnswer, answer.explanation, answer.missingInfoOrAssumptions];
+  const verifiedText = verifiedFields.join(' ');
+  if (hasWrongMonthOnlyLabel(verifiedText, start, end)) return false;
+  if (unsupportedCausalClaim(verifiedText, evidence)) return false;
+  const datesInAnswer = verifiedText.match(/\b\d{4}-\d{2}-\d{2}\b/g) || [];
   if (datesInAnswer.some((date) => !contextText.includes(date))) return false;
+
+  const excludedAmounts = buildExcludedAmountEvidence(context);
+  const anomalyAmounts = buildAnomalyAmountEvidence(context);
 
   const moneyPatterns = [
     /(?:\bNGN\b|₦|\$)\s*([+-]?\d[\d,]*(?:\.\d+)?)\s*([kmb])?/gi,
     /\b([+-]?\d{1,3}(?:,\d{3})+(?:\.\d+)?)\b/g,
     /\b([+-]?\d+(?:\.\d+)?)\s*([kmb])\b/gi,
   ];
-  for (const field of responseFields) {
+  for (const field of verifiedFields) {
     for (const pattern of moneyPatterns) {
       for (const match of field.matchAll(pattern)) {
         const index = match.index ?? 0;
         const amount = Number(match[1].replace(/,/g, '')) * (
           match[2]?.toLowerCase() === 'k' ? 1_000 : match[2]?.toLowerCase() === 'm' ? 1_000_000 : match[2]?.toLowerCase() === 'b' ? 1_000_000_000 : 1
         );
+        if (!currencyClaimMatchesContext(match[0], currencyCode)) return false;
         const ids = claimIdsNearOffset(field, index, evidence);
-        if (!currencyClaimMatchesContext(match[0], currencyCode) || !ids.some((id) => {
+        const metricMatch = ids.some((id) => {
           const source = evidence.find((item) => item.metricId === id);
           return source?.unit === 'NGN' && selectedIds.has(id) && Math.abs((parseNumeric(source.value, 'NGN') ?? NaN) - amount) < 0.005;
-        })) return false;
+        });
+        if (metricMatch) continue;
+        const sentence = sentenceAround(field, index);
+        if (sentenceAllowsExcludedAmount(sentence, amount, excludedAmounts)) continue;
+        if (sentenceAllowsAnomalyAmount(sentence, amount, anomalyAmounts)) continue;
+        return false;
       }
     }
   }
 
   const percentagePattern = /\b([+-]?\d+(?:\.\d+)?)%/g;
-  for (const field of responseFields) {
+  for (const field of verifiedFields) {
     for (const match of field.matchAll(percentagePattern)) {
       const index = match.index ?? 0;
       const percentage = Number(match[1]);
@@ -295,13 +469,109 @@ export function isAnalystResponseGrounded(
     const movement = evidence.find((item) => item.metricId === 'cash_movement.current');
     if (!movement || (parseNumeric(movement.value, 'NGN') ?? 0) >= 0) return false;
   }
+  if (/\b(?:receivables?|customers? (?:still )?owe|unpaid customer invoices?|payables?|unpaid supplier bills?|supplier obligations?)\b.{0,45}\b(?:increased|rose|grew|went up|decreased|fell(?!\s+due\b)|dropped)\b/i.test(text)) return false;
   if (/\bexpenses? paid\b.{0,60}\b(?:exceed(?:s|ed)?|more than)\b.{0,40}\bcash collected\b/i.test(text)) {
     const paid = evidence.find((item) => item.metricId === 'expenses_paid.current');
     const collected = evidence.find((item) => item.metricId === 'cash_collections.current');
     if (!paid || !collected || (parseNumeric(paid.value, 'NGN') ?? 0) <= (parseNumeric(collected.value, 'NGN') ?? 0)) return false;
   }
-  if (/customers? (?:delayed|stopped|increased|reduced|failed to pay)|suppliers? (?:raised|increased|reduced) prices|prices? (?:rose|increased|fell) because/i.test(responseText)) return false;
+  const advisoryText = [verifiedText, answer.practicalNextConsideration, illustrativeText].join(' ');
+  if (/customers? (?:delayed|stopped|increased|reduced|failed to pay)|suppliers? (?:raised|increased|reduced) prices|prices? (?:rose|increased|fell) because/i.test(advisoryText)) return false;
+
+  if (!validateLabeledNumbersField(answer.practicalNextConsideration, RECOMMENDATION_MARKERS, currencyCode, contextText)) return false;
+  if (!validateLabeledNumbersField(illustrativeText, ILLUSTRATIVE_MARKERS, currencyCode, contextText)) return false;
   return true;
+}
+
+interface EvidencePoolRecord {
+  reference: string;
+  counterparty: string;
+  amounts: number[];
+  dates: string[];
+}
+
+function normalizeEvidenceName(value: string): string {
+  return (value || '').toLowerCase().replace(/\s+/g, ' ').trim();
+}
+
+function buildEvidencePool(context: Record<string, unknown>): EvidencePoolRecord[] {
+  const pool: EvidencePoolRecord[] = [];
+  const pushTx = (item: unknown) => {
+    const record = asObject(item);
+    const amount = parseNumeric(asText(record.amount), 'NGN');
+    pool.push({
+      reference: asText(record.reference),
+      counterparty: asText(record.counterparty),
+      amounts: amount === null ? [] : [amount],
+      dates: asText(record.date) ? [asText(record.date)] : [],
+    });
+  };
+  const txSections = asObject(context.expenseBreakdownAndEvidence).largestExpenseTransactionsInPeriod;
+  for (const item of asArray(txSections)) pushTx(item);
+  const incomeSections = asObject(context.incomeBreakdownAndEvidence).largestIncomeTransactionsInPeriod;
+  for (const item of asArray(incomeSections)) pushTx(item);
+  for (const item of asArray(asObject(context).excludedTransactionsInPeriod)) pushTx(item);
+  const pushInvoice = (item: unknown, nameKey: string) => {
+    const record = asObject(item);
+    const amounts: number[] = [];
+    for (const key of ['invoiceAmount', 'amountPaid', 'outstandingBalance']) {
+      const parsed = parseNumeric(asText(record[key]), 'NGN');
+      if (parsed !== null) amounts.push(parsed);
+    }
+    const dates = [asText(record.dueDate), asText(record.issueDate)].filter((date) => date.length > 0);
+    pool.push({
+      reference: asText(record.invoiceReference),
+      counterparty: asText(record[nameKey]),
+      amounts,
+      dates,
+    });
+  };
+  for (const item of asArray(asObject(context).openCustomerReceivables)) pushInvoice(item, 'customerName');
+  for (const item of asArray(asObject(context).openSupplierPayables)) pushInvoice(item, 'supplierName');
+  return pool;
+}
+
+function evidenceItemMatchesPool(
+  item: AnalystEvidenceItem,
+  pool: EvidencePoolRecord[],
+  currencyCode: string
+): boolean {
+  const citedRef = (item.referenceOrNote || '').trim();
+  const citedParty = normalizeEvidenceName(item.counterparty || '');
+  const citedAmount = parseNumeric(item.amount || '', 'NGN');
+  const citedDate = (item.date || '').trim();
+  if (!citedParty || citedAmount === null) return false;
+  if (!currencyClaimMatchesContext(item.amount || '', currencyCode)) return false;
+  return pool.some((record) => {
+    if (normalizeEvidenceName(record.counterparty) !== citedParty) return false;
+    if (!record.amounts.some((value) => Math.abs(value - citedAmount) < 0.005)) return false;
+    if (citedRef) {
+      if (!record.reference || record.reference.trim().toLowerCase() !== citedRef.toLowerCase()) return false;
+    } else if (!citedDate || !record.dates.includes(citedDate)) {
+      return false;
+    }
+    if (citedDate && !record.dates.includes(citedDate)) return false;
+    return true;
+  });
+}
+
+/**
+ * Keeps only citations verifiable against authorized context records. Every
+ * compared field must belong to the SAME record: a cited reference must equal
+ * that record's reference with agreeing counterparty and amount, while a
+ * reference-less citation additionally requires an agreeing date. Amount alone
+ * never verifies, and unverifiable items are dropped so they can never render
+ * as verified evidence.
+ */
+export function normalizeGroundedAnalystEvidence(
+  items: AnalystEvidenceItem[],
+  context: Record<string, unknown>
+): AnalystEvidenceItem[] {
+  if (!Array.isArray(items) || items.length === 0) return [];
+  const pool = buildEvidencePool(context);
+  if (pool.length === 0) return [];
+  const currencyCode = asText(asObject(context.business).currency) || 'NGN';
+  return items.filter((item) => item && evidenceItemMatchesPool(item, pool, currencyCode));
 }
 
 /** Replaces model-supplied labels and values with the exact deterministic facts it cited. */

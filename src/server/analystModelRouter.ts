@@ -53,7 +53,7 @@ export function routeAnalystModel(input: {
   const inheritedIntent = input.intent === 'general' || input.intent === 'clarification'
     ? input.history?.filter((turn) => turn.role === 'user').slice(-1)[0]?.text || ''
     : '';
-  const needsReasoning = ['cash_flow', 'recommendations', 'explanation'].includes(input.intent) ||
+  const needsReasoning = ['cash_flow', 'recommendations', 'explanation', 'comparison'].includes(input.intent) ||
     /why is my cash|compare (?:my )?(?:income|sales|expenses)|relationship between|how can i improve collections/i.test(question) ||
     /cash flow|reducing even though|improve collections/i.test(inheritedIntent);
   if (needsReasoning) {

@@ -18,21 +18,22 @@ function makeFigure(label: string, value: unknown, basis: string) {
 
 export type AnalystConversationIntent =
   | 'cash_position' | 'cash_flow' | 'sales_and_collections' | 'expenses' | 'receivables'
-  | 'payables' | 'data_completeness' | 'recommendations' | 'explanation'
+  | 'payables' | 'data_completeness' | 'comparison' | 'recommendations' | 'explanation'
   | 'conversational_acknowledgement' | 'clarification' | 'general';
 
 const ACTIVE_TOPIC_INTENTS = new Set<AnalystConversationIntent>([
-  'cash_position', 'cash_flow', 'sales_and_collections', 'expenses', 'receivables', 'payables', 'data_completeness',
+  'cash_position', 'cash_flow', 'sales_and_collections', 'expenses', 'receivables', 'payables', 'data_completeness', 'comparison',
 ]);
 
 export function classifyAnalystIntent(question: string): AnalystConversationIntent {
   const q = question.trim().toLowerCase();
   if (/^(?:okay|ok|thanks|thank you|thanks a lot|okay,? thank you|got it,? thanks)[.! ]*$/i.test(q)) return 'conversational_acknowledgement';
-  if (/\b(i don't understand|i do not understand|don't understand|explain (?:again|that)|simpler|in simple terms|what do you mean)\b/i.test(q)) return 'explanation';
-  if (/\bwhat should i (?:do|check|prioritise|prioritize|try)(?: first)?\b|\b(how can i|how do i|what can i do|ways to|help me)\b.*\b(improve|fix|address|increase|reduce|manage|better)\b|\b(improve|fix|address)\b.*\b(this|that|it|cash|spending|collections?)\b/i.test(q)) return 'recommendations';
+  if (/\b(i don't understand|i do not understand|don't understand|explain (?:again|that|my|our|the|this|these|those)|simpler|in simple terms|what do you mean)\b/i.test(q)) return 'explanation';
+  if (/\bwhat should i (?:do|check|prioritise|prioritize|try|improve|focus on|work on)(?: first)?\b|\b(how can i|how do i|what can i do|ways to|help me)\b.*\b(improve|fix|address|increase|reduce|manage|better)\b|\b(improve|fix|address)\b.*\b(this|that|it|cash|spending|collections?)\b/i.test(q)) return 'recommendations';
+  if (/\bcompar\w+|\bvs\.?\b|\bversus\b|\bdifference between\b|\btrends?\b|\bover time\b/i.test(q)) return 'comparison';
   if (/\b(records?|ledger|transactions?)\b.*\b(complete|missing|entered|recorded)\b|\b(complete|missing)\b.*\b(records?|ledger|transactions?)\b/i.test(q)) return 'data_completeness';
-  if (/\b(who owes|owe me|customers? owe|receivable|overdue invoice|customer payment)\b/i.test(q)) return 'receivables';
-  if (/\b(bills?|payables?|supplier|owe to|prioriti[sz]e)\b/i.test(q)) return 'payables';
+  if (/\b(who owe[sd]?|owe me|owed to me|customers? (?:owe|owing)|receivables?|overdue invoice|customer payment)\b/i.test(q)) return 'receivables';
+  if (/\b(bills?|payables?|suppliers?|owe|owed|owing|prioriti[sz]e)\b/i.test(q)) return 'payables';
   if (/\b(cash flow|cash is (?:going|running) down|cash (?:position|balance|flow)? ?(?:is )?(?:reducing|falling|declining|going down)|more cash (?:goes|is going) out|spending more than|money out.*money in)\b/i.test(q)) return 'cash_flow';
   if (/\b(cash position|closing cash|cash balance|cash left|recorded cash)\b/i.test(q)) return 'cash_position';
   if (/\b(sales|invoice|collect|collections?|received|money in|cash in)\b/i.test(q)) return 'sales_and_collections';
@@ -50,6 +51,7 @@ function topicLabel(intent: AnalystConversationIntent): string {
     case 'receivables': return 'customers with unpaid invoices';
     case 'payables': return 'unpaid supplier bills and due dates';
     case 'data_completeness': return 'record completeness and data quality';
+    case 'comparison': return 'period comparisons';
     default: return '';
   }
 }
@@ -64,10 +66,24 @@ export function getActiveAnalystTopic(history?: Array<{ role: 'user' | 'model'; 
   return null;
 }
 
-export function isAmbiguousAnalystFollowUp(question: string): boolean {
+/** Short follow-up fragments that only make sense against a prior topic. */
+export function isFollowUpFragment(question: string): boolean {
+  const q = question.trim();
+  return /\blike what\b/i.test(q)
+    || /^\s*why\??\s*$/i.test(q)
+    || /\btell me more\b/i.test(q)
+    || /\bgive (?:me )?(?:more|examples?|an example)\b/i.test(q)
+    || /\belaborate\b/i.test(q);
+}
+
+export function isAmbiguousAnalystFollowUp(
+  question: string,
+  history?: Array<{ role: 'user' | 'model'; text: string }>
+): boolean {
   const intent = classifyAnalystIntent(question);
-  return intent === 'clarification' || intent === 'explanation' ||
-    (intent === 'recommendations' && /\b(this|that|it)\b/i.test(question));
+  if (intent === 'clarification' || intent === 'explanation' ||
+    (intent === 'recommendations' && /\b(this|that|it)\b/i.test(question))) return true;
+  return isFollowUpFragment(question) && intent === 'general' && !getActiveAnalystTopic(history);
 }
 
 /** Carries only classified topic context forward; prior assistant financial claims are not treated as evidence. */
@@ -83,7 +99,19 @@ export function resolveAnalystQuestion(question: string, history?: Array<{ role:
   if (intent === 'recommendations') return `Give practical, evidence-based ways to improve ${label}. User follow-up: ${question.trim()}`;
   if (intent === 'explanation') return `Explain ${label} again in simpler everyday language using the current authorized financial context. User follow-up: ${question.trim()}`;
   if (intent === 'clarification') return `Check ${label} using the current authorized business ledger and selected reporting period. User follow-up: ${question.trim()}`;
+  if (isFollowUpFragment(question) && intent === 'general') return `The user asks a follow-up ("${question.trim()}") about ${label}. Explain the leading items or figures for ${label} using only the current authorized financial context, with exact figures and reporting periods.`;
   return question.trim();
+}
+
+/** Counts distinct financial domains named in a question for multi-factor fallback coverage. */
+function countFinancialDomains(q: string): number {
+  return [
+    /cash|cash flow|cash position|collections?|money received/i,
+    /receivables?|customers? owe/i,
+    /payables?|suppliers?|vendors?|bills?|obligations/i,
+    /expenses?|spending|stock purchases?/i,
+    /sales|invoices?/i,
+  ].filter((pattern) => pattern.test(q)).length;
 }
 
 /** Builds a concise, facts-only response from the same server-calculated context used by AI. */
@@ -99,6 +127,7 @@ export function buildDeterministicAnalystAnswer(
   const categories = object(context.categoryTotals);
   const q = question.toLowerCase();
   const periodLabel = text(period.label) || 'the selected period';
+  const referenceToday = text(context.referenceToday);
   const figures: NonNullable<ReturnType<typeof makeFigure>>[] = [];
   const parts: string[] = [];
   const details: string[] = [];
@@ -114,26 +143,108 @@ export function buildDeterministicAnalystAnswer(
   const payables = text(metrics.outstandingPayablesTotal);
   const periodName = text(period.comparisonPeriodLabel) || 'the previous period';
 
-  const asksLargestExpenses = /\b(biggest|largest|top|main|major)\b.*\b(expenses?|spend|costs?)\b|\b(expenses?|spend|costs?)\b.*\b(biggest|largest|top|main|major)\b/i.test(question);
+  // Topic authority is the shared classifier for receivables/payables branch
+  // routing (intent-first below). The sales, collections, and expenses
+  // line-triggers stay local on purpose: they fire on cross-topic mentions for
+  // enrichment and preserve sales-vs-collections emphasis, so unifying them to
+  // one intent would invert answer leads.
+  const questionIntent = classifyAnalystIntent(question);
+
+  const asksLargestExpenses = /\b(biggest|largest|top|main|major|leading)\b.*\b(expenses?|spend|costs?)\b|\b(expenses?|spend|costs?)\b.*\b(biggest|largest|top|main|major|leading)\b/i.test(question);
+  const asksComparison = questionIntent === 'comparison' ||
+    /\bcompar\w+|\bvs\.?\b|\bversus\b|\btrend/i.test(q);
+  const asksCashMovement = /\bcash movement\b|\bcash flow\b/i.test(q);
+  const asksInteraction = countFinancialDomains(q) >= 3;
   const asksExpenses = /\b(expenses?|spend|spent|costs?|outflow)\b/i.test(q);
-  const asksCollections = /\b(collect|received|money in|cash in)\b/i.test(q);
+  const asksCollections = /\b(collect\w*|received|money in|cash in)\b/i.test(q);
   const asksSpendingVsIncome = /\b(spend|spending|expenses?)\b.*\b(making|income|bringing in|collecting)\b|\b(making|income|bringing in|collecting)\b.*\b(spend|spending|expenses?)\b/i.test(q);
-  const asksReceivables = /\b(who owes|owe me|customers? owe|receivable|overdue invoice|customer payment)\b/i.test(q);
+  const asksReceivables = questionIntent === 'receivables' ||
+    /\b(who owe[sd]?|owe me|owed to me|customers? (?:owe|owing)|receivables?|overdue invoice|customer payment)\b/i.test(q);
   const asksSupplierPayments = /\b(which|who|top|largest|most)\b.*\b(supplier|vendor)\b.*\b(paid|received|money)\b|\b(supplier|vendor)\b.*\b(received|paid)\b.*\b(most|largest)\b/i.test(q);
-  const asksPayables = /\b(bills?|payables?|supplier|owe to|prioriti[sz]e)\b/i.test(q);
+  const asksPayables = questionIntent === 'payables' ||
+    /\b(bills?|payables?|suppliers?|prioriti[sz]e)\b/i.test(q) ||
+    (/\b(owe|owed|owing)\b/i.test(q) && !/\b(owe me|owed to me|customers? (?:owe|owing)|who owe[sd]?)\b/i.test(q));
   const asksCashPosition = /\b(cash position|cash flow|closing cash|cash left|balance)\b/i.test(q);
   const asksAffordability = /\b(can i afford|can we afford|afford to|enough cash|enough money)\b/i.test(q);
   const asksSales = /\b(sales|invoice)\b/i.test(q);
   const asksWhy = /\bwhy\b|\bso high\b|\bso much\b/i.test(q);
-  const asksSimpler = classifyAnalystIntent(question) === 'explanation';
-  const asksRecommendations = classifyAnalystIntent(question) === 'recommendations';
+  const asksSimpler = questionIntent === 'explanation';
+  const asksRecommendations = questionIntent === 'recommendations';
   const asksCompleteness = /\b(records?|ledger|transactions?)\b.*\b(complete|missing|entered|recorded)\b|\b(complete|missing)\b.*\b(records?|ledger|transactions?)\b/i.test(q);
 
   if (metrics.periodHasTransactions === false) {
     parts.push(`I found no valid cash transactions recorded for ${periodLabel}. That describes the records available to CashLens; it can't confirm whether anything is missing.`);
   }
 
-  if (asksLargestExpenses || asksExpenses) {
+  if ((asksComparison || asksInteraction) && !asksRecommendations) {
+    const prevIncome = text(comparison.previousIncome);
+    const prevSpent = text(comparison.previousExpenses);
+    const incomeDelta = text(comparison.incomeDelta);
+    const expenseDelta = text(comparison.expenseDelta);
+    const gauge: string[] = [];
+    if (collected && prevIncome) gauge.push(`collected ${collected} vs ${prevIncome}`);
+    if (spent && prevSpent) gauge.push(`spent ${spent} vs ${prevSpent}`);
+    if (gauge.length > 0) {
+      parts.push(`Comparing ${periodLabel} with ${periodName}: you ${gauge.join(' and ')}.`);
+    } else if (collected || spent) {
+      parts.push(`For ${periodLabel}, recorded collections were ${collected || 'unavailable'} and paid expenses were ${spent || 'unavailable'}; previous-period figures are unavailable for comparison.`);
+    }
+    const describeDelta = (delta: string | null, noun: string) => {
+      if (!delta) return;
+      details.push(`Cash ${noun} ${delta.startsWith('+') ? 'increased' : delta.startsWith('-') ? 'decreased' : 'changed'} by ${delta.replace(/^[+-]/, '')} compared with ${periodName}.`);
+    };
+    if (prevIncome) describeDelta(incomeDelta, 'collections');
+    if (prevSpent) describeDelta(expenseDelta, 'paid expenses');
+    const salesDelta = text(comparison.recordedInvoiceSalesDelta);
+    if (sales && !sales.startsWith('Unavailable') && salesDelta) {
+      details.push(`Invoice sales changed by ${salesDelta.replace(/^[+-]/, '')} compared with ${periodName}.`);
+    }
+    if (receivables || payables) {
+      const overdueNote = overdue ? ` (${overdue} overdue)` : '';
+      details.push(`Outstanding customer invoices total ${receivables || 'an unavailable amount'}${overdueNote}; unpaid supplier bills total ${payables || 'an unavailable amount'}. These are point-in-time balances, not period totals.`);
+      details.push('We can see what customers currently owe and what the business currently owes suppliers, but there is no previous-period snapshot available to confirm whether either balance increased or decreased.');
+    }
+    if (collected && spent && movement && receivables && payables) {
+      details.push(`With ${collected} collected and ${spent} paid, recorded cash moved by ${movement}; ${receivables} remains in unpaid customer invoices while ${payables} is owed to suppliers.`);
+    }
+    if (collected) figures.push(makeFigure('Money received', collected, `Recorded cash collections in ${periodLabel}`)!);
+    if (spent) figures.push(makeFigure('Money spent', spent, `Recorded expenses paid in ${periodLabel}`)!);
+    if (movement) figures.push(makeFigure('Cash movement', movement, 'Collections less paid expenses; not profit')!);
+    const pointInTimeBasis = referenceToday ? `Point-in-time balance as of ${referenceToday}` : 'Point-in-time balance; not a period total';
+    if (receivables) figures.push(makeFigure('Customers still owe', receivables, pointInTimeBasis)!);
+    if (payables) figures.push(makeFigure('Bills still to pay', payables, pointInTimeBasis)!);
+  }
+
+  if (asksCashMovement && !asksComparison && !asksInteraction && !asksRecommendations) {
+    if (collected && spent && movement) {
+      parts.push(`You collected ${collected} and paid ${spent} in expenses during ${periodLabel}, leaving net cash movement of ${movement}.`);
+    } else {
+      const known: string[] = [];
+      if (collected) known.push(`collected ${collected}`);
+      if (spent) known.push(`paid ${spent} in expenses`);
+      if (movement) known.push(`net cash movement of ${movement}`);
+      parts.push(known.length > 0
+        ? `For ${periodLabel}, the records show you ${known.join(', ')}. Some movement figures are unavailable, so the full picture cannot be confirmed.`
+        : `Cash movement figures are unavailable for ${periodLabel}, so the change in recorded cash cannot be confirmed.`);
+    }
+    if (closing) parts.push(`Your calculated closing cash for the period was ${closing}.`);
+    const movementCategories = (Array.isArray(categories.expenseCategories) ? categories.expenseCategories : [])
+      .map((value) => object(value))
+      .filter((item) => text(item.category) && text(item.totalFormatted))
+      .slice(0, 3);
+    if (movementCategories.length > 0) {
+      details.push(`The largest recorded spending areas were ${movementCategories.map((item) => `${text(item.category)} (${text(item.totalFormatted)})`).join(', ')}. These records show where the money went; they do not establish why those costs occurred.`);
+    }
+    if (sales && !sales.startsWith('Unavailable') && collected) {
+      details.push(`Sales recorded through invoices were ${sales}; this counts issued invoices, while ${collected} counts money actually received. The two are not the same.`);
+    }
+    details.push(`These figures establish how recorded cash changed during ${periodLabel}. They do not establish profit, since unpaid customer invoices and supplier bills sit outside cash movement.`);
+    if (collected) figures.push(makeFigure('Money received', collected, `Recorded cash collections in ${periodLabel}`)!);
+    if (spent) figures.push(makeFigure('Money spent', spent, `Recorded expenses paid in ${periodLabel}`)!);
+    if (movement) figures.push(makeFigure('Cash movement', movement, 'Collections less paid expenses; not profit')!);
+  }
+
+  if ((asksLargestExpenses || asksExpenses) && !asksRecommendations) {
     const expenseCategories = Array.isArray(categories.expenseCategories) ? categories.expenseCategories : [];
     const ranked = expenseCategories.map((value) => object(value))
       .filter((item) => text(item.category) && text(item.totalFormatted))
@@ -244,13 +355,24 @@ export function buildDeterministicAnalystAnswer(
     const overdueInvoices = Array.isArray(context.openCustomerReceivables)
       ? context.openCustomerReceivables.map((value) => object(value)).filter((item) => item.dueDateStatus === 'overdue')
       : [];
-    if (overdueInvoices.length && overdue) recommendations.push(`Follow up the recorded overdue invoices totalling ${overdue}.`);
+    const topOverdue = overdueInvoices.find((item) => text(item.customerName) && text(item.outstandingBalance));
+    const topOverdueName = topOverdue ? text(topOverdue.customerName) : null;
+    const topOverdueBalance = topOverdue ? text(topOverdue.outstandingBalance) : null;
+    const topOverdueDueDate = topOverdue ? text(topOverdue.dueDate) : null;
+    if (topOverdueName && topOverdueBalance) {
+      const dueNote = topOverdueDueDate && /^\d{4}-\d{2}-\d{2}$/.test(topOverdueDueDate)
+        ? ` (due ${topOverdueDueDate})`
+        : ' (due date not recorded)';
+      recommendations.push(`Consider following up ${topOverdueName} on the recorded overdue balance of ${topOverdueBalance}${dueNote}; this is the largest recorded overdue invoice.`);
+    } else if (overdueInvoices.length && overdue) {
+      recommendations.push(`Consider following up the recorded overdue invoices totalling ${overdue}.`);
+    }
     const leadingExpense = Array.isArray(categories.expenseCategories) ? object(categories.expenseCategories[0]) : {};
     if (text(leadingExpense.category) && text(leadingExpense.totalFormatted)) {
-      recommendations.push(`Review the timing and stock coverage for ${text(leadingExpense.category)} (${text(leadingExpense.totalFormatted)}); this is the largest recorded spending category, not proof that the cost is excessive.`);
+      recommendations.push(`Consider reviewing the timing and stock coverage for ${text(leadingExpense.category)} (${text(leadingExpense.totalFormatted)}); this is the largest recorded spending category, not proof that the cost is excessive.`);
     }
     const dueSoon = text(metrics.upcomingPayablesWithin30Days);
-    if (dueSoon) recommendations.push(`Compare ${dueSoon} in recorded bills due within 30 days with the customer payments you expect; the ledger does not forecast whether those payments will arrive.`);
+    if (dueSoon) recommendations.push(`Consider comparing ${dueSoon} in recorded bills due within 30 days against the customer payments you expect; the ledger does not forecast whether those payments will arrive.`);
     if (!recommendations.length) {
       recommendations.push('I do not have enough current records to suggest a specific action. Share the expected payment dates or purchase amount and I can compare them with recorded cash and bills.');
     }
@@ -259,7 +381,7 @@ export function buildDeterministicAnalystAnswer(
       : /expense|spend|stock/i.test(question) ? topicLabel('expenses')
         : /receivable|owe me|customer/i.test(question) ? topicLabel('receivables')
           : /payable|bill|supplier/i.test(question) ? topicLabel('payables') : '';
-    parts.push(`Here are practical checks${recommendationTopic ? ` for ${recommendationTopic}` : ''}:\n${recommendations.map((item, index) => `${index + 1}. ${item}`).join('\n')}`);
+    parts.push(`Here are suggested checks${recommendationTopic ? ` for ${recommendationTopic}` : ''}:\n${recommendations.map((item, index) => `${index + 1}. ${item}`).join('\n')}`);
   }
 
   if (asksSimpler && !asksCashPosition && !q.includes('cash flow')) {
@@ -288,7 +410,14 @@ export function buildDeterministicAnalystAnswer(
       ? 'CashLens processed the records available, but cannot confirm that every real business transaction or obligation has been entered. Compare these records with bank statements, receipts and invoices to check for anything missing.'
       : '';
 
-  const dataLimit = qualityNotes.slice(0, 1000);
+  const anomalyItems = Array.isArray(context.anomaliesRequiringReview) ? context.anomaliesRequiringReview : [];
+  const anomalyOmitted = Number(context.anomaliesOmittedCount || 0);
+  const anomalyTotal = anomalyItems.length + anomalyOmitted;
+  const anomalyNote = anomalyTotal > 0
+    ? `CashLens flagged ${anomalyTotal} item${anomalyTotal === 1 ? '' : 's'} for review${text(object(anomalyItems[0]).title) ? ` (for example: ${text(object(anomalyItems[0]).title)})` : ''}. Flags highlight unusual records to check; they are not findings of fraud or error.`
+    : '';
+
+  const dataLimit = [qualityNotes, anomalyNote].filter(Boolean).join(' ').slice(0, 1000);
   const explanation = details.filter((item) => !item.startsWith('CashLens processed')).join(' ').slice(0, 1600);
   const uniqueFigures = figures.filter((item, index, all) => item && all.findIndex((other) => other.label === item.label && other.value === item.value) === index).slice(0, 5);
 

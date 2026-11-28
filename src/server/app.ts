@@ -11,6 +11,10 @@ import {
   getGeminiConfig,
   isGeminiApiKeyConfigured,
   createChatMessageConfig,
+  createAttemptMetadataHolder,
+  resolveAttemptDiagnosticMetadata,
+  getAnalystOutputTokenConfig,
+  isThinkingEnabledForModel,
   parseValidatedGeminiJson,
   parseAnalystStructuredResponse,
   isRawExtractedEntryPayload,
@@ -23,8 +27,9 @@ import {
   type WorkspaceSnapshotInput,
 } from './financialContextService.ts';
 import { buildDeterministicAnalystAnswer, classifyAnalystIntent, formatDeterministicAnalystAnswer, isAmbiguousAnalystFollowUp, resolveAnalystQuestion } from './deterministicAnalyst.ts';
-import { buildAnalystMetricEvidence, isAnalystResponseGrounded as isStructuredAnalystResponseGrounded, normalizeGroundedAnalystFigures } from './analystGrounding.ts';
+import { buildAnalystMetricEvidence, isAnalystResponseGrounded as isStructuredAnalystResponseGrounded, normalizeGroundedAnalystEvidence, normalizeGroundedAnalystFigures } from './analystGrounding.ts';
 import { routeAnalystModel } from './analystModelRouter.ts';
+import { buildAnalystPromptPack } from './analystPromptContext.ts';
 export { isAnalystResponseGrounded } from './analystGrounding.ts';
 import {
   buildExtractionPromptContext,
@@ -47,7 +52,7 @@ const VALID_PERIODS = new Set<ReportingPeriod>([
 ]);
 
 function supportsThinkingLevel(modelName: string): boolean {
-  return modelName.startsWith('gemini-3') || modelName.startsWith('gemini-4');
+  return isThinkingEnabledForModel(modelName);
 }
 
 export function sendClassifiedGeminiError(
@@ -136,6 +141,9 @@ function formatStructuredAnswerText(s: AnalystStructuredAnswer): string {
     lines.push(...s.relevantFigures.map((figure) => `${figure.label}: ${figure.value}`));
   }
   if (s.explanation) lines.push(s.explanation);
+  if (s.illustrativeAssumptions) {
+    lines.push(`Illustrative assumption (not a recorded figure): ${s.illustrativeAssumptions}`);
+  }
   if (s.practicalNextConsideration) {
     lines.push(`A practical next step: ${s.practicalNextConsideration}`);
   }
@@ -493,7 +501,7 @@ export function createApiApp(): express.Express {
         analysisSource: 'deterministic',
       });
 
-      if (isAmbiguousAnalystFollowUp(question.trim()) && contextQuestion === question.trim()) {
+      if (isAmbiguousAnalystFollowUp(question.trim(), safeHistory) && contextQuestion === question.trim()) {
         const clarification: AnalystStructuredAnswer = {
           directAnswer: 'Which figure are you referring to? Tell me the amount or expense you mean, and I’ll check it against this business’s records.',
           relevantFigures: [],
@@ -536,6 +544,13 @@ export function createApiApp(): express.Express {
         availableMetricIds: metricEvidence.map((item) => item.metricId),
         models: getAnalystModelConfig(),
       });
+      const analystMaxOutputTokens = getAnalystOutputTokenConfig()[modelRoute.tier];
+      const promptPack = buildAnalystPromptPack({
+        scopedContext,
+        metricEvidence,
+        tier: modelRoute.tier,
+        question: contextQuestion,
+      });
       let ai: GoogleGenAI;
       try {
         ai = getGeminiClient();
@@ -552,6 +567,10 @@ export function createApiApp(): express.Express {
         conversationHistoryContext,
         `Selected financial window: ${String(resolvedPeriodForPrompt.label || '')} (${String(resolvedPeriodForPrompt.startDate || '')} to ${String(resolvedPeriodForPrompt.endDate || '')}). Describe this exact window; do not call a rolling 30-day window “November-only”.`,
         'For every financial figure in the prose, include a matching relevantFigures item with the exact metricId, amount, and period dates from APPROVED FINANCIAL METRICS. Never reuse an amount under another metric. For percentages, use only a metric whose denominatorMetricId is supplied.',
+        'Put verified ledger claims only in directAnswer, relevantFigures, explanation, evidenceTransactions and missingInfoOrAssumptions. Put hypothetical numbers only in illustrativeAssumptions with explicit hypothetical wording in the same sentence. Put suggested actions and example amounts only in practicalNextConsideration labelled as suggested, illustrative or conditional.',
+        'You may discuss excluded or voided transactions only when they appear in excludedTransactionsInPeriod, citing the exact supplied amount with explicit exclusion wording (for example "excluded"); never include excluded amounts in recorded totals.',
+        'Metrics marked kind "snapshot" are point-in-time balances as of referenceToday; never compare snapshots across periods or describe them as period totals.',
+        'coverageNotes discloses any sampled or omitted evidence; stated totals always cover all records in scope.',
         'Do not state a cause from a large amount alone. Only describe causal contribution when explicitly supported by period comparison evidence. If the records establish amounts but not a cause, say the cause is not established.',
         'For recommendations, suggest practical next steps supported by current records and never promise improvement. For requests to explain again, use simpler everyday language and re-check all figures against the current context.',
         'Do not claim that the business records are complete just because processing succeeded. State only tracked data-quality findings and explain that completeness against real-world activity cannot be verified from the ledger alone.',
@@ -573,11 +592,11 @@ export function createApiApp(): express.Express {
           ? 'IMPORTANT: This workspace currently has no valid recorded transactions, receivables, or payables. Explain clearly what records are missing and what the owner needs to add or import.'
           : 'Explain clearly using exact currency figures, percentages, dates, and real counterparties from the scoped context.',
         '',
-        'SCOPED BUSINESS FINANCIAL CONTEXT:',
-        JSON.stringify(scopedContext, null, 2),
+        'SCOPED BUSINESS FINANCIAL CONTEXT (focused brief; coverageNotes discloses sampling):',
+        JSON.stringify(promptPack.promptContext),
         '',
-        'APPROVED FINANCIAL METRICS (only cite these IDs, values, units and date windows):',
-        JSON.stringify(metricEvidence),
+        'APPROVED FINANCIAL METRICS (only cite these IDs, values, units, kinds and date windows):',
+        JSON.stringify(promptPack.promptMetrics),
       ].join('\n');
 
       const promptBytes = Buffer.byteLength(systemInstruction, 'utf8') +
@@ -592,6 +611,8 @@ export function createApiApp(): express.Express {
         routingTier: modelRoute.tier,
         selectedModel: modelRoute.selectedModel,
         routeReason: modelRoute.reason,
+        maxOutputTokens: analystMaxOutputTokens,
+        coverageNotes: promptPack.coverageNotes.length,
         historyTurns: safeHistory.length,
         historyScopeMatched: historyBusinessId === effectiveBusinessId,
         userContextTurns: safeHistory.length,
@@ -606,14 +627,15 @@ export function createApiApp(): express.Express {
       };
       const modelStartedAt = Date.now();
       const attemptedModels: string[] = [];
-      let latestProviderMetadata: ReturnType<typeof parseAnalystStructuredResponse>['providerMetadata'] | undefined;
+      const attemptMetadata = createAttemptMetadataHolder();
       const execution = await executeGeminiWithFallback(
         (modelName, signal) => {
           attemptedModels.push(modelName);
+          attemptMetadata.reset();
           const chatConfig = createChatMessageConfig({
               systemInstruction,
               responseMimeType: 'application/json',
-              maxOutputTokens: 1200,
+              maxOutputTokens: analystMaxOutputTokens,
               ...(supportsThinkingLevel(modelName)
                 ? { thinkingConfig: { thinkingLevel: ThinkingLevel.LOW } }
                 : {}),
@@ -632,7 +654,7 @@ export function createApiApp(): express.Express {
                       properties: {
                         metricId: {
                           type: Type.STRING,
-                          ...(metricEvidence.length ? { enum: metricEvidence.map((item) => item.metricId) } : {}),
+                          ...(promptPack.promptMetrics.length ? { enum: promptPack.promptMetrics.map((item) => item.metricId) } : {}),
                         },
                         label: { type: Type.STRING },
                         value: { type: Type.STRING },
@@ -655,10 +677,10 @@ export function createApiApp(): express.Express {
                     items: {
                       type: Type.OBJECT,
                       properties: {
-                        date: { type: Type.STRING },
-                        counterparty: { type: Type.STRING },
-                        amount: { type: Type.STRING },
-                        referenceOrNote: { type: Type.STRING },
+                        date: { type: Type.STRING, description: 'Exact record date (YYYY-MM-DD) copied from the context.' },
+                        counterparty: { type: Type.STRING, description: 'Exact customer or supplier name copied from the context.' },
+                        amount: { type: Type.STRING, description: 'Exact amount copied from the context record.' },
+                        referenceOrNote: { type: Type.STRING, description: 'Exact transaction or invoice reference copied from the context record. Never invent a reference.' },
                       },
                       required: ['date', 'counterparty', 'amount', 'referenceOrNote'],
                     },
@@ -671,7 +693,12 @@ export function createApiApp(): express.Express {
                   practicalNextConsideration: {
                     type: Type.STRING,
                     description:
-                      'One concise, practical business consideration without giving tax, lending, or profit guarantees.',
+                      'One concise, practical business consideration without giving tax, lending, or profit guarantees. Any example amount, percentage or date here must be explicitly labelled as suggested, illustrative or conditional, never stated as a recorded figure.',
+                  },
+                  illustrativeAssumptions: {
+                    type: Type.STRING,
+                    description:
+                      'Hypothetical or illustrative assumptions, if any were used. Each sentence containing a number or date must explicitly mark it as hypothetical or illustrative (for example "assuming" or "for example"). Empty string if none.',
                   },
                 },
                 required: [
@@ -691,7 +718,7 @@ export function createApiApp(): express.Express {
             config: chatConfig,
           }).then((response) => {
             const parsed = parseAnalystStructuredResponse(response);
-            latestProviderMetadata = parsed.providerMetadata;
+            attemptMetadata.set(parsed.providerMetadata);
             if (!isStructuredAnalystResponseGrounded(parsed.answer, scopedContext)) {
               throw new GeminiStructuredResponseError('grounding_validation_failed', parsed.providerMetadata);
             }
@@ -708,12 +735,14 @@ export function createApiApp(): express.Express {
           retryTimeouts: false,
           onAttemptDiagnostic: (event) => console.info('[Analyst] Model attempt', JSON.stringify({
             ...event,
-            providerMetadata: event.providerMetadata || latestProviderMetadata,
+            providerMetadata: resolveAttemptDiagnosticMetadata(event.providerMetadata, attemptMetadata),
           })),
         }
       );
       const modelDurationMs = Date.now() - modelStartedAt;
       const structured = execution.result;
+      const verifiedEvidence = normalizeGroundedAnalystEvidence(structured.evidenceTransactions, scopedContext);
+      const droppedEvidenceCount = structured.evidenceTransactions.length - verifiedEvidence.length;
 
       const boundedStructured: AnalystStructuredAnswer = {
         ...structured,
@@ -721,8 +750,9 @@ export function createApiApp(): express.Express {
         explanation: structured.explanation.slice(0, 1800),
         missingInfoOrAssumptions: structured.missingInfoOrAssumptions.slice(0, 1000),
         practicalNextConsideration: structured.practicalNextConsideration.slice(0, 500),
+        illustrativeAssumptions: (structured.illustrativeAssumptions || '').slice(0, 1000),
         relevantFigures: normalizeGroundedAnalystFigures(structured.relevantFigures.slice(0, 8), scopedContext),
-        evidenceTransactions: structured.evidenceTransactions.slice(0, 10).map((item) => ({
+        evidenceTransactions: verifiedEvidence.slice(0, 10).map((item) => ({
           date: item.date.slice(0, 40), counterparty: item.counterparty.slice(0, 120),
           amount: item.amount.slice(0, 100), referenceOrNote: item.referenceOrNote.slice(0, 250),
         })),
@@ -749,6 +779,7 @@ export function createApiApp(): express.Express {
         attemptedModels,
         successfulModel: execution.modelUsed,
         usedFallback: execution.usedFallback,
+        evidenceDropped: droppedEvidenceCount,
         responseValidation: 'passed',
         recordsEvaluated: meta.recordsEvaluated,
       }));

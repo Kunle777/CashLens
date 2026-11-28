@@ -220,7 +220,22 @@ function StructuredAnswerView({
           </div>
         )}
 
-      {/* 6. Practical Next Consideration */}
+      {/* 6. Illustrative Assumptions (hypothetical, not ledger figures) */}
+      {structured.illustrativeAssumptions && (
+        <div className="pt-3.5 border-t border-slate-100 flex items-start gap-2 text-amber-900">
+          <AlertTriangle className="w-3.5 h-3.5 text-amber-600 shrink-0 mt-0.5" />
+          <div>
+            <div className="text-[10px] font-semibold uppercase tracking-wider text-amber-800 mb-0.5">
+              Illustrative assumptions (hypothetical)
+            </div>
+            <p className="text-[11px] text-amber-900/90 leading-relaxed whitespace-pre-line">
+              {structured.illustrativeAssumptions}
+            </p>
+          </div>
+        </div>
+      )}
+
+      {/* 7. Practical Next Consideration */}
       {structured.practicalNextConsideration && (
         <div className="pt-3.5 border-t border-slate-100">
           <div className="text-[10px] font-semibold uppercase tracking-wider text-[#0F294A] mb-0.5">

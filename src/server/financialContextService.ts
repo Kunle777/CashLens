@@ -1247,15 +1247,15 @@ export function resolveQuestionIntentAndPeriod(
       q
     );
   const incomeAndSales =
-    /\b(sale|sales|income|revenue|turnover|inflow|earned|received|receipt|collection|pos|rebate|paid us|pay us)\b/i.test(
+    /\b(sale|sales|income|revenue|turnover|inflow|earned|received|receipt|collect\w*|pos|rebate|paid us|pay us)\b/i.test(
       q
     );
   const receivables =
-    /\b(owe|owes|owing|receivable|debtor|customer|invoice|unpaid|overdue|collect|collection|credit sale|credit invoice)\b/i.test(
+    /\b(owe|owes|owing|receivables?|debtor|customer|invoices?|unpaid|overdue|collect\w*|credit sale|credit invoice)\b/i.test(
       q
     );
   const payables =
-    /\b(payable|supplier|vendor|bill|bills|owed to|creditors|due|stock payment|inventory payment|payroll)\b/i.test(
+    /\b(payables?|suppliers?|vendor|bill|bills|owed to|creditors|due|stock payment|inventory payment|payroll)\b/i.test(
       q
     );
   const anomaliesAndAttention =

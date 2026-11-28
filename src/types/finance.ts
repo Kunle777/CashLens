@@ -364,6 +364,8 @@ export interface AnalystStructuredAnswer {
   evidenceTransactions: AnalystEvidenceItem[];
   missingInfoOrAssumptions: string;
   practicalNextConsideration: string;
+    /** Hypothetical or illustrative assumptions, segregated from verified ledger claims. */
+  illustrativeAssumptions?: string;
 }
 
 export interface AnalystResponseMetadata {

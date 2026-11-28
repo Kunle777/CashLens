@@ -20,6 +20,11 @@ import {
   isGeminiApiKeyConfigured,
   parseAnalystStructuredResponse,
   parseValidatedGeminiJson,
+  getAnalystOutputTokenConfig,
+  getGeminiSafeResponseMetadata,
+  isThinkingEnabledForModel,
+  createAttemptMetadataHolder,
+  resolveAttemptDiagnosticMetadata,
 } from '../geminiClient';
 import { routeAnalystModel } from '../analystModelRouter.ts';
 
@@ -115,10 +120,11 @@ test('Analyst parser accepts minimal JSON and defaults optional response section
   assert.deepEqual(parsed.answer, {
     directAnswer: 'You collected NGN 100.', relevantFigures: [], explanation: '',
     evidenceTransactions: [], missingInfoOrAssumptions: '', practicalNextConsideration: '',
+    illustrativeAssumptions: '',
   });
   assert.deepEqual(parsed.providerMetadata, {
     finishReason: 'STOP', candidateCount: 1, promptTokenCount: 15,
-    responseTokenCount: 8, modelVersion: 'test-model-1',
+    responseTokenCount: 8, modelVersion: 'test-model-1', totalOutputTokenCount: 8,
   });
 });
 
@@ -191,6 +197,7 @@ test('malformed primary response falls back to a valid response using the same s
   assert.equal(execution.usedFallback, true);
   assert.deepEqual(execution.result, {
     ...validAnalystAnswer,
+    illustrativeAssumptions: '',
   });
 });
 
@@ -656,4 +663,126 @@ test('model-scoped quota skips retries and proceeds directly to the configured f
   }, { maxRetries: 0, operation: 'analyst' });
   assert.deepEqual(calls, [analystModelTiers.intermediateModel, analystModelTiers.advancedModel]);
   assert.equal(result.result, 'fallback completed');
+});
+test('thinking tokens are extracted independently from candidate output tokens', () => {
+  const withThinking = getGeminiSafeResponseMetadata({
+    candidates: [{ finishReason: 'STOP' }],
+    usageMetadata: { promptTokenCount: 10500, candidatesTokenCount: 985, thoughtsTokenCount: 215 },
+  });
+  assert.deepEqual(withThinking, {
+    finishReason: 'STOP', candidateCount: 1, promptTokenCount: 10500,
+    responseTokenCount: 985, thinkingTokenCount: 215, totalOutputTokenCount: 1200,
+  });
+  const withoutThinking = getGeminiSafeResponseMetadata({
+    candidates: [{ finishReason: 'STOP' }],
+    usageMetadata: { promptTokenCount: 10, candidatesTokenCount: 40 },
+  });
+  assert.equal(withoutThinking.thinkingTokenCount, undefined);
+  assert.equal(withoutThinking.totalOutputTokenCount, 40);
+});
+
+test('MAX_TOKENS with thinking consumption is classified as an incomplete response', () => {
+  let captured: GeminiStructuredResponseError | undefined;
+  assert.throws(
+    () => parseAnalystStructuredResponse({
+      text: '{"directAnswer":"partial answer',
+      candidates: [{ finishReason: 'MAX_TOKENS' }],
+      usageMetadata: { promptTokenCount: 10500, candidatesTokenCount: 985, thoughtsTokenCount: 215 },
+    }),
+    (error: unknown) => {
+      if (error instanceof GeminiStructuredResponseError) captured = error;
+      return error instanceof GeminiStructuredResponseError && error.reason === 'incomplete_response';
+    }
+  );
+  const metadata = captured?.providerMetadata;
+  assert.equal(metadata?.thinkingTokenCount, 215);
+  assert.equal(metadata?.responseTokenCount, 985);
+  assert.equal(metadata?.totalOutputTokenCount, 1200);
+});
+
+test('analyst output token budgets are tier-specific and safely clamped', () => {
+  assert.deepEqual(getAnalystOutputTokenConfig({}), { routine: 1600, intermediate: 2000, advanced: 2500 });
+  assert.deepEqual(getAnalystOutputTokenConfig({
+    GEMINI_ANALYST_ROUTINE_MAX_OUTPUT_TOKENS: '1800',
+    GEMINI_ANALYST_INTERMEDIATE_MAX_OUTPUT_TOKENS: 'not-a-number',
+    GEMINI_ANALYST_ADVANCED_MAX_OUTPUT_TOKENS: '50',
+  }), { routine: 1800, intermediate: 2000, advanced: 256 });
+  assert.equal(getAnalystOutputTokenConfig({ GEMINI_ANALYST_ADVANCED_MAX_OUTPUT_TOKENS: '99999' }).advanced, 8192);
+});
+
+test('thinking level applies to Gemini 3/4 families and honors the disabled-models list', () => {
+  assert.equal(isThinkingEnabledForModel('gemini-3.1-flash-lite'), true);
+  assert.equal(isThinkingEnabledForModel('gemini-3.5-flash'), true);
+  assert.equal(isThinkingEnabledForModel('gemini-3.8-flash'), true);
+  assert.equal(isThinkingEnabledForModel('gemini-4-hydrogen'), true);
+  assert.equal(isThinkingEnabledForModel('gemini-2.0-flash'), false);
+  assert.equal(isThinkingEnabledForModel('unknown-model'), false);
+  assert.equal(isThinkingEnabledForModel('gemini-3.5-flash', { GEMINI_THINKING_DISABLED_MODELS: 'gemini-3.5-flash' }), false);
+  assert.equal(isThinkingEnabledForModel('gemini-3.1-flash-lite', { GEMINI_THINKING_DISABLED_MODELS: 'GEMINI-3.5-FLASH, other-model' }), true);
+});
+
+test('attempt metadata holder isolates provider metadata between attempts', () => {
+  const first = createAttemptMetadataHolder();
+  const second = createAttemptMetadataHolder();
+  assert.equal(first.get(), undefined);
+  first.set({ modelVersion: 'gemini-3.1-flash-lite', candidateCount: 1 });
+  assert.equal(second.get(), undefined);
+  assert.deepEqual(resolveAttemptDiagnosticMetadata(undefined, first), { modelVersion: 'gemini-3.1-flash-lite', candidateCount: 1 });
+  assert.deepEqual(
+    resolveAttemptDiagnosticMetadata({ modelVersion: 'gemini-3.5-flash', candidateCount: 1 }, first),
+    { modelVersion: 'gemini-3.5-flash', candidateCount: 1 }
+  );
+  first.reset();
+  assert.equal(first.get(), undefined);
+  assert.equal(resolveAttemptDiagnosticMetadata(undefined, first), undefined);
+});
+
+test('a fallback timeout never inherits the previous attempt provider metadata', async () => {
+  const holder = createAttemptMetadataHolder();
+  const events: Array<{ model: string; outcome: string; failureCategory?: string; providerMetadata?: { modelVersion?: string } }> = [];
+  await assert.rejects(
+    () => executeGeminiWithFallback(
+      async (model) => {
+        holder.reset();
+        if (model === 'gemini-3.1-flash-lite') {
+          holder.set({ modelVersion: 'gemini-3.1-flash-lite', candidateCount: 1, responseTokenCount: 120 });
+          throw new GeminiStructuredResponseError('grounding_validation_failed', {
+            modelVersion: 'gemini-3.1-flash-lite', candidateCount: 1, responseTokenCount: 120,
+          });
+        }
+        throw new Error('503 UNAVAILABLE: model overloaded');
+      },
+      { ...getGeminiConfig({}), defaultModel: 'gemini-3.1-flash-lite', fallbackModel: 'gemini-3.5-flash', maxRetries: 0 },
+      {
+        maxRetries: 0, operation: 'analyst', retryTimeouts: false,
+        logger: { info: () => {}, warn: () => {}, error: () => {} },
+        onAttemptDiagnostic: (event) => {
+          events.push({ ...event, providerMetadata: resolveAttemptDiagnosticMetadata(event.providerMetadata, holder) });
+        },
+      }
+    ),
+    (error) => error instanceof GeminiExecutionError
+  );
+  assert.equal(events.length, 2);
+  assert.equal(events[0].model, 'gemini-3.1-flash-lite');
+  assert.equal(events[0].providerMetadata?.modelVersion, 'gemini-3.1-flash-lite');
+  assert.equal(events[1].model, 'gemini-3.5-flash');
+  assert.equal(events[1].outcome, 'failure');
+  assert.equal(events[1].failureCategory, 'transient_unavailable');
+  assert.equal(events[1].providerMetadata, undefined);
+});
+test('comparison questions route to at least the intermediate tier while lookups stay routine', () => {
+  const routine = routeAnalystModel({ question: 'Show my receivables.', intent: 'receivables', models: analystModelTiers, availableMetricIds: analystEvidenceIds });
+  assert.equal(routine.tier, 'routine');
+  const comparison = routeAnalystModel({ question: 'Compare income and expenses.', intent: 'comparison', models: analystModelTiers, availableMetricIds: analystEvidenceIds });
+  assert.equal(comparison.tier, 'intermediate');
+  assert.equal(comparison.selectedModel, DEFAULT_ANALYST_INTERMEDIATE_MODEL);
+  const monthCompare = routeAnalystModel({ question: 'Compare this month with last month.', intent: 'comparison', models: analystModelTiers, availableMetricIds: analystEvidenceIds });
+  assert.equal(monthCompare.tier, 'advanced');
+  assert.equal(monthCompare.reason, 'multi_period');
+  const advancedCompare = routeAnalystModel({
+    question: 'Investigate how cash flow, receivables and supplier obligations changed across the last two periods.',
+    intent: 'comparison', models: analystModelTiers, availableMetricIds: analystEvidenceIds,
+  });
+  assert.equal(advancedCompare.tier, 'advanced');
 });

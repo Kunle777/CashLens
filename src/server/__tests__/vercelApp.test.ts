@@ -4,6 +4,12 @@ import http from 'node:http';
 import path from 'node:path';
 import test from 'node:test';
 import { createApiApp, formatAnalystConversationContext, isAnalystResponseGrounded, sanitizeAnalystUserHistory } from '../app.ts';
+import { buildAnalystMetricEvidence, normalizeGroundedAnalystEvidence } from '../analystGrounding.ts';
+import { buildAnalystPromptPack, measurePromptPackBytes, resolvePromptFocus } from '../analystPromptContext.ts';
+import { buildQuestionFinancialContext, retrieveScopedBusinessLedger } from '../financialContextService.ts';
+import { routeAnalystModel } from '../analystModelRouter.ts';
+import { getAnalystModelConfig } from '../geminiClient.ts';
+import { classifyAnalystIntent, isAmbiguousAnalystFollowUp, resolveAnalystQuestion } from '../deterministicAnalyst.ts';
 
 async function withTestServer(
   fn: (baseUrl: string) => Promise<void>
@@ -150,10 +156,10 @@ function figure(metricId: string, value: string, start = '2026-11-01', end = '20
   return { metricId, label: 'untrusted model label', value, basis: 'untrusted model basis', periodStartDate: start, periodEndDate: end };
 }
 
-function answer(directAnswer: string, relevantFigures: ReturnType<typeof figure>[], explanation = '') {
+function answer(directAnswer: string, relevantFigures: ReturnType<typeof figure>[], explanation = '', practicalNextConsideration = '', illustrativeAssumptions = '') {
   return {
     directAnswer, relevantFigures, explanation, evidenceTransactions: [],
-    missingInfoOrAssumptions: '', practicalNextConsideration: '',
+    missingInfoOrAssumptions: '', practicalNextConsideration, illustrativeAssumptions,
   };
 }
 
@@ -289,4 +295,257 @@ test('vercel.json routes /api and /api/* to /api/index while excluding /api from
   assert.equal(spaRegex.test('/app'), true);
   assert.equal(spaRegex.test('/api'), false);
   assert.equal(spaRegex.test('/api/health'), false);
+});
+test('Verified ledger claims require exact metric evidence', () => {
+  const context = groundingFixture();
+  assert.equal(isAnalystResponseGrounded(answer('Cash collected was NGN 600.', [figure('cash_collections.current', 'NGN 600')]), context), true);
+  assert.equal(isAnalystResponseGrounded(answer('Cash collected was NGN 950.', [figure('cash_collections.current', 'NGN 600')]), context), false);
+  assert.equal(isAnalystResponseGrounded(answer('Cash collected was NGN 950.', []), context), false);
+});
+
+test('Clearly marked illustrative percentages pass while unmarked invented percentages fail', () => {
+  const context = groundingFixture();
+  const marked = answer('Cash collected was NGN 600.', [figure('cash_collections.current', 'NGN 600')], '',
+    '', 'For example, assuming an 85% collection rate, overdue balances would clear faster.');
+  assert.equal(isAnalystResponseGrounded(marked, context), true);
+  const unmarked = answer('Cash collected was NGN 600.', [figure('cash_collections.current', 'NGN 600')], '',
+    '', 'An 85% collection rate would clear overdue balances faster.');
+  assert.equal(isAnalystResponseGrounded(unmarked, context), false);
+  const verifiedInvented = answer('Collections rose 85% this period.', [figure('cash_collections.current', 'NGN 600')]);
+  assert.equal(isAnalystResponseGrounded(verifiedInvented, context), false);
+  const wrongCurrency = answer('Cash collected was NGN 600.', [figure('cash_collections.current', 'NGN 600')], '',
+    '', 'For example, save $100 each week.');
+  assert.equal(isAnalystResponseGrounded(wrongCurrency, context), false);
+});
+
+test('Recommendations with suggested amounts pass without becoming ledger facts', () => {
+  const context = groundingFixture();
+  const advised = answer('Cash collected was NGN 600.', [figure('cash_collections.current', 'NGN 600')], '',
+    'Consider setting aside NGN 50,000 weekly as a cash buffer.');
+  assert.equal(isAnalystResponseGrounded(advised, context), true);
+  const unmarked = answer('Cash collected was NGN 600.', [figure('cash_collections.current', 'NGN 600')], '',
+    'Pay NGN 50,000 weekly into a reserve account.');
+  assert.equal(isAnalystResponseGrounded(unmarked, context), false);
+  const statedAsFact = answer('You set aside NGN 50,000 this period.', [figure('cash_collections.current', 'NGN 600')]);
+  assert.equal(isAnalystResponseGrounded(statedAsFact, context), false);
+});
+
+test('Excluded and flagged amounts are discussable without entering active totals', () => {
+  const context = {
+    ...groundingFixture(),
+    excludedTransactionsInPeriod: [{
+      date: '2026-11-10', counterparty: 'Self Transfer', category: 'Internal Transfer',
+      account: 'Main', amount: 'NGN 120,000', reference: 'TX-9', description: 'Sweep',
+      status: 'valid', exclusionReason: 'internal_transfer', inResolvedPeriod: true,
+    }],
+    anomaliesRequiringReview: [{
+      kind: 'unusually_large', title: 'Large outflow',
+      detail: 'A payment of NGN 700 exceeded the usual range.', reviewNote: 'Review before acting.',
+    }],
+  };
+  const excluded = answer('Cash collected was NGN 600.', [figure('cash_collections.current', 'NGN 600')],
+    'A transfer of NGN 120,000 was excluded from totals.');
+  assert.equal(isAnalystResponseGrounded(excluded, context), true);
+  const unmarkedExcluded = answer('Cash collected was NGN 600.', [figure('cash_collections.current', 'NGN 600')],
+    'A transfer of NGN 120,000 moved between accounts.');
+  assert.equal(isAnalystResponseGrounded(unmarkedExcluded, context), false);
+  const flagged = answer('Cash collected was NGN 600.', [figure('cash_collections.current', 'NGN 600')],
+    'Please review the flagged unusual payment of NGN 700.');
+  assert.equal(isAnalystResponseGrounded(flagged, context), true);
+  const metricValues = buildAnalystMetricEvidence(context).map((entry) => entry.value.replace(/[^0-9]/g, ''));
+  assert.ok(!metricValues.includes('120000'));
+});
+async function buildPromptPackFor(question: string, history: Array<{ role: 'user' | 'model'; text: string }> = []) {
+  const ledger = await retrieveScopedBusinessLedger({ businessId: 'demo-zaria-wholesale' });
+  const intent = classifyAnalystIntent(question.trim());
+  const safeHistory = sanitizeAnalystUserHistory(history, 'demo-zaria-wholesale', 'demo-zaria-wholesale');
+  const contextQuestion = resolveAnalystQuestion(question.trim(), safeHistory);
+  const { scopedContext } = buildQuestionFinancialContext({ ledger, question: contextQuestion, selectedPeriod: '30d' });
+  const metricEvidence = buildAnalystMetricEvidence(scopedContext);
+  const route = routeAnalystModel({
+    question: question.trim(), resolvedQuestion: contextQuestion, intent, history: safeHistory,
+    availableMetricIds: metricEvidence.map((item) => item.metricId), models: getAnalystModelConfig({}),
+  });
+  const pack = buildAnalystPromptPack({ scopedContext, metricEvidence, tier: route.tier, question: contextQuestion });
+  const legacyBytes = Buffer.byteLength(JSON.stringify(scopedContext, null, 2), 'utf8')
+    + Buffer.byteLength(JSON.stringify(metricEvidence), 'utf8');
+  return { route, pack, scopedContext, metricEvidence, legacyBytes, packedBytes: measurePromptPackBytes(pack) };
+}
+
+test('narrow prompt focus does not expand a bare cash question into every section', () => {
+  const focus = resolvePromptFocus('Why is my cash reducing?');
+  assert.equal(focus.cash, true);
+  assert.equal(focus.expenses, false);
+  assert.equal(focus.income, false);
+  assert.equal(focus.receivables, false);
+  assert.equal(focus.payables, false);
+  assert.equal(focus.comparison, false);
+  const collections = resolvePromptFocus('How much did I collect?');
+  assert.equal(collections.income, true);
+  assert.equal(collections.comparison, false);
+});
+
+test('routine brief is compact yet keeps required evidence and discloses omissions', async () => {
+  const { route, pack, metricEvidence, legacyBytes, packedBytes } = await buildPromptPackFor('How much did I collect?');
+  assert.equal(route.tier, 'routine');
+  assert.ok(packedBytes < legacyBytes * 0.6, `routine ${packedBytes}b not < 60% of legacy ${legacyBytes}b`);
+  assert.ok('coreCashMetrics' in pack.promptContext);
+  assert.ok(pack.promptMetrics.some((item) => item.metricId === 'cash_collections.current'));
+  assert.ok(!('periodOverPeriodComparison' in pack.promptContext));
+  assert.ok(pack.coverageNotes.length > 0);
+  assert.ok(pack.coverageNotes.some((note) => /omitted/i.test(note)));
+  for (const item of pack.promptMetrics) {
+    const source = metricEvidence.find((entry) => entry.metricId === item.metricId);
+    assert.ok(source, `prompt metric ${item.metricId} missing from authoritative evidence`);
+    assert.equal(item.value, source.value);
+    assert.equal(item.periodStartDate, source.periodStartDate);
+    assert.equal(item.periodEndDate, source.periodEndDate);
+  }
+});
+
+test('intermediate brief keeps comparisons and cash-supporting snapshots', async () => {
+  const { route, pack, legacyBytes, packedBytes } = await buildPromptPackFor('Why is my cash position reducing?');
+  assert.equal(route.tier, 'intermediate');
+  assert.ok(packedBytes < legacyBytes * 0.8, `intermediate ${packedBytes}b not < 80% of legacy ${legacyBytes}b`);
+  assert.ok('periodOverPeriodComparison' in pack.promptContext);
+  assert.ok('openCustomerReceivables' in pack.promptContext);
+  assert.ok('openSupplierPayables' in pack.promptContext);
+  assert.ok(pack.promptMetrics.some((item) => item.metricId === 'cash_collections.change_percent'));
+});
+
+test('advanced brief keeps every evidence group with consistent omitted counts', async () => {
+  const { route, pack, scopedContext, legacyBytes, packedBytes } = await buildPromptPackFor(
+    'Investigate how cash flow, receivables and supplier obligations interact across the last two reporting periods.'
+  );
+  assert.equal(route.tier, 'advanced');
+  assert.ok(packedBytes < legacyBytes * 0.85, `advanced ${packedBytes}b not < 85% of legacy ${legacyBytes}b`);
+  for (const key of ['expenseBreakdownAndEvidence', 'incomeBreakdownAndEvidence', 'periodOverPeriodComparison', 'categoryTotals', 'openCustomerReceivables', 'openSupplierPayables']) {
+    assert.ok(key in pack.promptContext, `advanced brief missing ${key}`);
+  }
+  const expenses = pack.promptContext.expenseBreakdownAndEvidence as { largestExpenseTransactionsInPeriod: unknown[]; omittedExpenseEvidenceCount: number };
+  const baseExpenses = scopedContext.expenseBreakdownAndEvidence as { largestExpenseTransactionsInPeriod: unknown[]; omittedExpenseEvidenceCount: number };
+  assert.equal(
+    expenses.largestExpenseTransactionsInPeriod.length + expenses.omittedExpenseEvidenceCount,
+    baseExpenses.largestExpenseTransactionsInPeriod.length + baseExpenses.omittedExpenseEvidenceCount
+  );
+  assert.ok(pack.coverageNotes.some((note) => /totals cover all/i.test(note)) || pack.coverageNotes.length === 0);
+});
+
+test('follow-ups cannot resolve across business boundaries', () => {
+  const crossBusiness = sanitizeAnalystUserHistory(
+    [{ role: 'user' as const, text: 'What are my biggest expenses?' }], 'biz-one', 'biz-two');
+  assert.deepEqual(crossBusiness, []);
+  assert.equal(isAmbiguousAnalystFollowUp('Like what?', crossBusiness), true);
+  const sameBusiness = sanitizeAnalystUserHistory(
+    [{ role: 'user' as const, text: 'What are my biggest expenses?' }], 'biz-one', 'biz-one');
+  assert.equal(isAmbiguousAnalystFollowUp('Like what?', sameBusiness), false);
+});
+
+test('metric evidence marks snapshots and grounding rejects unsupported balance trends', () => {
+  const context = groundingFixture();
+  const evidence = buildAnalystMetricEvidence(context);
+  const byId = new Map(evidence.map((item) => [item.metricId, item]));
+  assert.equal(byId.get('receivables.total')?.kind, 'snapshot');
+  assert.equal(byId.get('payables.total')?.kind, 'snapshot');
+  assert.equal(byId.get('cash_collections.current')?.kind, 'period_total');
+  assert.equal(byId.get('expenses_paid.change_percent')?.kind, 'period_total');
+  assert.equal(isAnalystResponseGrounded(answer('Outstanding receivables increased this period.', []), context), false);
+  assert.equal(isAnalystResponseGrounded(answer('Unpaid supplier bills fell this quarter.', []), context), false);
+  assert.equal(isAnalystResponseGrounded(answer('Your payables fell due this week.', []), context), true);
+});
+test('month validation ignores ordinary may and march wording', () => {
+  const context = groundingFixture();
+  const fig = figure('cash_collections.current', '₦600');
+  assert.equal(isAnalystResponseGrounded(answer('Cash collected was ₦600 and may rise with follow-up.', [fig]), context), true);
+  assert.equal(isAnalystResponseGrounded(answer('Cash collected was ₦600.', [fig], 'You may want to follow up overdue invoices.'), context), true);
+  assert.equal(isAnalystResponseGrounded(answer('Cash collected was ₦600 and costs march upward each week.', [fig]), context), true);
+  assert.equal(isAnalystResponseGrounded(answer('May collections improve with follow-up. Cash collected was ₦600.', [fig]), context), true);
+  assert.equal(isAnalystResponseGrounded(answer('Marching costs should be reviewed for waste. Cash collected was ₦600.', [fig]), context), true);
+});
+
+test('month validation still rejects unsupported calendar-month claims', () => {
+  const context = groundingFixture();
+  const fig = figure('cash_collections.current', '₦600');
+  assert.equal(isAnalystResponseGrounded(answer('November cash collected was ₦600.', [fig]), context), false);
+  assert.equal(isAnalystResponseGrounded(answer('Cash collected was ₦600 in June alone.', [fig]), context), false);
+  assert.equal(isAnalystResponseGrounded(answer('May collections were ₦600.', [fig]), context), false);
+});
+
+function evidenceItem(date: string, counterparty: string, amount: string, referenceOrNote: string) {
+  return { date, counterparty, amount, referenceOrNote };
+}
+
+function evidenceFixtureContext() {
+  return {
+    ...groundingFixture(),
+    business: { currency: 'NGN' },
+    expenseBreakdownAndEvidence: {
+      largestExpenseTransactionsInPeriod: [
+        { date: '2026-11-10', counterparty: 'Acme Supplies', category: 'Stock', amount: '₦1,200', reference: 'TX-1', description: 'Stock purchase' },
+      ],
+      omittedExpenseEvidenceCount: 0,
+    },
+    openCustomerReceivables: [
+      { customerName: 'Beta Stores', invoiceReference: 'INV-9', invoiceAmount: '₦5,000', amountPaid: '₦0', outstandingBalance: '₦5,000', dueDate: '2026-11-20', issueDate: '2026-11-01', dueDateStatus: 'overdue' },
+    ],
+  };
+}
+
+test('evidence validation keeps a genuine transaction citation', () => {
+  const context = evidenceFixtureContext();
+  const kept = normalizeGroundedAnalystEvidence(
+    [evidenceItem('2026-11-10', 'Acme Supplies', '₦1,200', 'TX-1')], context);
+  assert.equal(kept.length, 1);
+  assert.equal(kept[0].referenceOrNote, 'TX-1');
+  const composite = normalizeGroundedAnalystEvidence(
+    [evidenceItem('2026-11-10', 'Acme Supplies', '₦1,200', '')], context);
+  assert.equal(composite.length, 1);
+  const invoice = normalizeGroundedAnalystEvidence(
+    [evidenceItem('2026-11-20', 'Beta Stores', '₦5,000', 'INV-9')], context);
+  assert.equal(invoice.length, 1);
+});
+
+test('evidence validation drops a fabricated transaction reference', () => {
+  const context = evidenceFixtureContext();
+  const kept = normalizeGroundedAnalystEvidence(
+    [evidenceItem('2026-11-10', 'Acme Supplies', '₦1,200', 'TX-999')], context);
+  assert.equal(kept.length, 0);
+});
+
+test('evidence validation drops a real amount paired with a fabricated counterparty', () => {
+  const context = evidenceFixtureContext();
+  const kept = normalizeGroundedAnalystEvidence(
+    [evidenceItem('2026-11-10', 'Ghost Traders', '₦1,200', 'TX-1')], context);
+  assert.equal(kept.length, 0);
+});
+
+test('evidence validation drops a real counterparty paired with a fabricated amount', () => {
+  const context = evidenceFixtureContext();
+  const kept = normalizeGroundedAnalystEvidence(
+    [evidenceItem('2026-11-10', 'Acme Supplies', '₦9,999', 'TX-1')], context);
+  assert.equal(kept.length, 0);
+});
+
+test('evidence validation drops a citation with a mismatched date', () => {
+  const context = evidenceFixtureContext();
+  const kept = normalizeGroundedAnalystEvidence(
+    [evidenceItem('2026-11-11', 'Acme Supplies', '₦1,200', 'TX-1')], context);
+  assert.equal(kept.length, 0);
+});
+
+test('evidence validation drops a transaction from another business context', () => {
+  const context = evidenceFixtureContext();
+  const kept = normalizeGroundedAnalystEvidence(
+    [evidenceItem('2026-01-05', 'Foreign Corp', '₦77,000', 'EXT-1')], context);
+  assert.equal(kept.length, 0);
+});
+
+test('evidence validation keeps the genuine citation when mixed with a fabricated one', () => {
+  const context = evidenceFixtureContext();
+  const kept = normalizeGroundedAnalystEvidence([
+    evidenceItem('2026-11-10', 'Acme Supplies', '₦1,200', 'TX-1'),
+    evidenceItem('2026-11-10', 'Acme Supplies', '₦1,200', 'TX-999'),
+  ], context);
+  assert.equal(kept.length, 1);
+  assert.equal(kept[0].referenceOrNote, 'TX-1');
 });

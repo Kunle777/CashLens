@@ -62,12 +62,23 @@ export interface GeminiSafeResponseMetadata {
   candidateCount?: number;
   promptTokenCount?: number;
   responseTokenCount?: number;
+  thinkingTokenCount?: number;
+  totalOutputTokenCount?: number;
 }
 
 const SAFE_PROVIDER_REASONS = new Set([
   'STOP', 'MAX_TOKENS', 'SAFETY', 'RECITATION', 'BLOCKLIST', 'PROHIBITED_CONTENT',
   'SPII', 'OTHER', 'FINISH_REASON_UNSPECIFIED', 'BLOCKED_REASON_UNSPECIFIED',
 ]);
+
+function totalOutputTokens(usage: Record<string, unknown>): number | undefined {
+  const candidates = typeof usage.candidatesTokenCount === 'number' && Number.isFinite(usage.candidatesTokenCount)
+    ? usage.candidatesTokenCount : undefined;
+  const thinking = typeof usage.thoughtsTokenCount === 'number' && Number.isFinite(usage.thoughtsTokenCount)
+    ? usage.thoughtsTokenCount : undefined;
+  if (candidates === undefined && thinking === undefined) return undefined;
+  return (candidates ?? 0) + (thinking ?? 0);
+}
 
 export function getGeminiSafeResponseMetadata(response: unknown): GeminiSafeResponseMetadata {
   const root = isObject(response) ? response : {};
@@ -90,6 +101,8 @@ export function getGeminiSafeResponseMetadata(response: unknown): GeminiSafeResp
     candidateCount: candidates.length,
     ...(numeric(usage.promptTokenCount) !== undefined ? { promptTokenCount: numeric(usage.promptTokenCount) } : {}),
     ...(numeric(usage.candidatesTokenCount) !== undefined ? { responseTokenCount: numeric(usage.candidatesTokenCount) } : {}),
+    ...(numeric(usage.thoughtsTokenCount) !== undefined ? { thinkingTokenCount: numeric(usage.thoughtsTokenCount) } : {}),
+    ...(totalOutputTokens(usage) !== undefined ? { totalOutputTokenCount: totalOutputTokens(usage) } : {}),
   };
 }
 
@@ -161,6 +174,7 @@ export function parseAnalystStructuredResponse(response: unknown): {
     evidenceTransactions: Array<{ date: string; counterparty: string; amount: string; referenceOrNote: string }>;
     missingInfoOrAssumptions: string;
     practicalNextConsideration: string;
+    illustrativeAssumptions: string;
   };
   providerMetadata: GeminiSafeResponseMetadata;
 } {
@@ -194,7 +208,7 @@ export function parseAnalystStructuredResponse(response: unknown): {
   if (typeof parsed.directAnswer !== 'string' || !parsed.directAnswer.trim()) {
     throw new GeminiStructuredResponseError('invalid_field_type', metadata);
   }
-  const optionalStrings = ['explanation', 'missingInfoOrAssumptions', 'practicalNextConsideration'] as const;
+  const optionalStrings = ['explanation', 'missingInfoOrAssumptions', 'practicalNextConsideration', 'illustrativeAssumptions'] as const;
   for (const field of optionalStrings) {
     if (parsed[field] !== undefined && typeof parsed[field] !== 'string') {
       throw new GeminiStructuredResponseError('invalid_field_type', metadata);
@@ -229,6 +243,7 @@ export function parseAnalystStructuredResponse(response: unknown): {
       evidenceTransactions: (evidence as Array<{ date: string; counterparty: string; amount: string; referenceOrNote: string }>).slice(0, 10),
       missingInfoOrAssumptions: (parsed.missingInfoOrAssumptions as string | undefined)?.trim().slice(0, 1000) || '',
       practicalNextConsideration: (parsed.practicalNextConsideration as string | undefined)?.trim().slice(0, 500) || '',
+      illustrativeAssumptions: (parsed.illustrativeAssumptions as string | undefined)?.trim().slice(0, 1000) || '',
     },
     providerMetadata: metadata,
   };
@@ -326,6 +341,61 @@ export function getAnalystModelConfig(env: NodeJS.ProcessEnv = process.env): Ana
       .find((model) => !new Set([routineModel, intermediateModel]).has(model)) || DEFAULT_ANALYST_ADVANCED_MODEL
     : configuredAdvanced;
   return { routineModel, intermediateModel, advancedModel };
+}
+
+export const DEFAULT_ANALYST_ROUTINE_MAX_OUTPUT_TOKENS = 1600;
+export const DEFAULT_ANALYST_INTERMEDIATE_MAX_OUTPUT_TOKENS = 2000;
+export const DEFAULT_ANALYST_ADVANCED_MAX_OUTPUT_TOKENS = 2500;
+
+export interface AnalystOutputTokenConfig {
+  routine: number;
+  intermediate: number;
+  advanced: number;
+}
+
+export function getAnalystOutputTokenConfig(env: NodeJS.ProcessEnv = process.env): AnalystOutputTokenConfig {
+  return {
+    routine: clampInt(env.GEMINI_ANALYST_ROUTINE_MAX_OUTPUT_TOKENS, DEFAULT_ANALYST_ROUTINE_MAX_OUTPUT_TOKENS, 256, 8192),
+    intermediate: clampInt(env.GEMINI_ANALYST_INTERMEDIATE_MAX_OUTPUT_TOKENS, DEFAULT_ANALYST_INTERMEDIATE_MAX_OUTPUT_TOKENS, 256, 8192),
+    advanced: clampInt(env.GEMINI_ANALYST_ADVANCED_MAX_OUTPUT_TOKENS, DEFAULT_ANALYST_ADVANCED_MAX_OUTPUT_TOKENS, 256, 8192),
+  };
+}
+
+/**
+ * Thinking-level support cannot be probed without live calls, so the family
+ * gate is explicit and staging can disable models without a code change.
+ */
+export function isThinkingEnabledForModel(modelName: string, env: NodeJS.ProcessEnv = process.env): boolean {
+  const normalized = (modelName || '').trim().toLowerCase();
+  if (!normalized.startsWith('gemini-3') && !normalized.startsWith('gemini-4')) return false;
+  const disabled = (env.GEMINI_THINKING_DISABLED_MODELS || '')
+    .split(',')
+    .map((entry) => entry.trim().toLowerCase())
+    .filter(Boolean);
+  return !disabled.includes(normalized);
+}
+
+export interface AttemptMetadataHolder {
+  get: () => GeminiSafeResponseMetadata | undefined;
+  set: (metadata: GeminiSafeResponseMetadata | undefined) => void;
+  reset: () => void;
+}
+
+/** Per-request holder; reset at each attempt start so metadata never crosses attempts. */
+export function createAttemptMetadataHolder(): AttemptMetadataHolder {
+  let current: GeminiSafeResponseMetadata | undefined;
+  return {
+    get: () => current,
+    set: (metadata) => { current = metadata; },
+    reset: () => { current = undefined; },
+  };
+}
+
+export function resolveAttemptDiagnosticMetadata(
+  eventMetadata: GeminiSafeResponseMetadata | undefined,
+  holder: AttemptMetadataHolder
+): GeminiSafeResponseMetadata | undefined {
+  return eventMetadata || holder.get();
 }
 
 export function isGeminiApiKeyConfigured(env: NodeJS.ProcessEnv = process.env): boolean {
@@ -672,6 +742,7 @@ export interface RetryExecutionOptions {
     failureCategory?: string;
     failureReasonCode?: string;
     providerMetadata?: GeminiSafeResponseMetadata;
+    thinkingLevel: string;
     timeoutMs: number;
   }) => void;
 }
@@ -750,6 +821,7 @@ export async function executeWithRetry<T>(
           durationMs: Math.max(0, nowFn() - attemptStartedAt),
           outcome: 'success',
           statusCode: 200,
+          thinkingLevel: isThinkingEnabledForModel(options.modelName ?? '') ? 'LOW' : 'off',
           timeoutMs: callTimeoutMs,
         });
       } catch { /* Diagnostics must never interrupt an AI request. */ }
@@ -766,6 +838,7 @@ export async function executeWithRetry<T>(
           outcome: 'failure',
           statusCode: classified.status,
           failureCategory: classified.category,
+          thinkingLevel: isThinkingEnabledForModel(options.modelName ?? '') ? 'LOW' : 'off',
           ...(err instanceof GeminiStructuredResponseError
             ? { failureReasonCode: err.reason, providerMetadata: err.providerMetadata }
             : {}),
