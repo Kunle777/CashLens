@@ -1,8 +1,9 @@
 import { useState, useRef, useEffect } from 'react';
-import { Bell, Calendar, ChevronDown, LogIn, LogOut, Menu, User as UserIcon } from 'lucide-react';
+import { Bell, Calendar, ChevronDown, LogOut, Menu, User as UserIcon } from 'lucide-react';
 import type { User } from 'firebase/auth';
 import { BUSINESS_TYPE_TEMPLATES, REPORTING_PERIOD_OPTIONS } from '../data/businessTemplates';
 import { isLocalPreviewBusinessId } from '../data/demoBusiness';
+import { GoogleMark } from './GoogleMark';
 import type {
   BusinessSettings,
   FinancialAlert,
@@ -226,10 +227,10 @@ export function TopBar({
               type="button"
               disabled={authLoading}
               onClick={onSignIn}
-              className="flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-white bg-[#0F294A] hover:bg-[#17365E] rounded-lg transition-colors whitespace-nowrap shrink-0 disabled:opacity-50"
+              className="flex items-center gap-2 px-3 py-1.5 text-xs font-semibold text-[#0F1E36] bg-white hover:bg-slate-50 border border-slate-300 rounded-lg transition-colors whitespace-nowrap shrink-0 disabled:opacity-50"
             >
-              <LogIn className="w-3.5 h-3.5" />
-              <span>{authLoading ? 'Signing in...' : 'Sign In'}</span>
+              <GoogleMark className="w-3.5 h-3.5 shrink-0" />
+              <span>{authLoading ? 'Signing in...' : 'Continue with Google'}</span>
             </button>
           )}
 

@@ -10,6 +10,7 @@ import {
 import { CreditRecordModal } from './components/CreditRecordModal';
 import { ErrorBoundary } from './components/ErrorBoundary';
 import { ImportModal } from './components/ImportModal';
+import { LandingPage } from './components/LandingPage';
 import { OverviewPage } from './components/OverviewPage';
 import { ReportsPage } from './components/ReportsPage';
 import { ScenariosPage } from './components/ScenariosPage';
@@ -33,6 +34,7 @@ import {
   deleteReconciliationRecordDoc,
   deleteScenarioRecord,
   deleteTransactionRecord,
+  formatAuthErrorMessage,
   formatFirestoreUserMessage,
   sanitizeFirestoreId,
   saveImportBatchRecord,
@@ -67,6 +69,13 @@ import {
   setLocalWorkspaceActiveMode,
   type PersistedLocalWorkspace,
 } from './lib/localWorkspaceStorage';
+import {
+  parseAppRoute,
+  resolveInitialRouteState,
+  routeToPath,
+  shouldRedirectUnauthenticatedWorkspace,
+  type AppRoute,
+} from './lib/routing';
 import {
   preparePayableSettlement,
   prepareReceivableSettlement,
@@ -110,58 +119,73 @@ const CLOUD_PLACEHOLDER_SETTINGS: BusinessSettings = {
 };
 
 function CashLensApp() {
+  // Restore any saved local_blank browser workspace before resolving initial route
+  const [initialLocalSnapshot] = useState<PersistedLocalWorkspace | null>(() =>
+    loadLocalBlankWorkspace()
+  );
+  const [initialRouteResolution] = useState(() =>
+    resolveInitialRouteState(
+      typeof window !== 'undefined' ? window.location.pathname : '/',
+      initialLocalSnapshot
+    )
+  );
+
+  const [currentRoute, setCurrentRoute] = useState<AppRoute>(initialRouteResolution.route);
+  const currentRouteRef = useRef<AppRoute>(initialRouteResolution.route);
+
   const [user, setUser] = useState<User | null>(null);
   const [authInitializing, setAuthInitializing] = useState(true);
   const [authLoading, setAuthLoading] = useState(false);
   const [authError, setAuthError] = useState<string | null>(null);
-  const [userInitiatedDemo, setUserInitiatedDemo] = useState(false);
+  const [userInitiatedDemo, setUserInitiatedDemo] = useState(
+    initialRouteResolution.userInitiatedDemo
+  );
 
   const [activeSection, setActiveSection] = useState<NavSection>('overview');
   const [mobileNavOpen, setMobileNavOpen] = useState(false);
 
-  // Restore any saved local_blank browser workspace on first load
-  const [initialLocalSnapshot] = useState<PersistedLocalWorkspace | null>(() =>
-    loadLocalBlankWorkspace()
-  );
   const [savedLocalSnapshot, setSavedLocalSnapshot] = useState<PersistedLocalWorkspace | null>(
     initialLocalSnapshot
   );
   const [localStorageWarning, setLocalStorageWarning] = useState<string | null>(null);
   const userExplicitModeRef = useRef<'demo' | 'local_blank' | null>(
-    initialLocalSnapshot?.activeWorkspaceMode === 'local_blank' ? 'local_blank' : null
+    initialRouteResolution.explicitMode
   );
+  const authInFlightRef = useRef(false);
   const inFlightSettlementIdsRef = useRef<Set<string>>(new Set());
 
   // Mode: 'demo' shows isolated fictional Nigerian wholesale dataset;
   // 'cloud' binds strictly to the signed-in user's Firestore business;
   // 'local_blank' supports testing a persistent local browser workspace without login.
-  const [workspaceMode, setWorkspaceMode] = useState<'demo' | 'cloud' | 'local_blank'>(() =>
-    initialLocalSnapshot?.activeWorkspaceMode === 'local_blank' ? 'local_blank' : 'demo'
+  const [workspaceMode, setWorkspaceMode] = useState<'demo' | 'cloud' | 'local_blank'>(
+    initialRouteResolution.workspaceMode
   );
+
+  const initialUsesLocalBlank = initialRouteResolution.workspaceMode === 'local_blank';
 
   // Local / Demo State
   const [localSettings, setLocalSettings] = useState<BusinessSettings>(() =>
-    initialLocalSnapshot?.activeWorkspaceMode === 'local_blank'
+    initialUsesLocalBlank && initialLocalSnapshot
       ? initialLocalSnapshot.business
       : DEMO_BUSINESS_SETTINGS
   );
   const [localTransactions, setLocalTransactions] = useState<TransactionRecord[]>(() =>
-    initialLocalSnapshot?.activeWorkspaceMode === 'local_blank'
+    initialUsesLocalBlank && initialLocalSnapshot
       ? initialLocalSnapshot.transactions
       : DEMO_TRANSACTIONS
   );
   const [localReceivables, setLocalReceivables] = useState<Receivable[]>(() =>
-    initialLocalSnapshot?.activeWorkspaceMode === 'local_blank'
+    initialUsesLocalBlank && initialLocalSnapshot
       ? initialLocalSnapshot.receivables
       : DEMO_RECEIVABLES
   );
   const [localPayables, setLocalPayables] = useState<Payable[]>(() =>
-    initialLocalSnapshot?.activeWorkspaceMode === 'local_blank'
+    initialUsesLocalBlank && initialLocalSnapshot
       ? initialLocalSnapshot.payables
       : DEMO_PAYABLES
   );
   const [localScenarios, setLocalScenarios] = useState<ScenarioConfig[]>(() =>
-    initialLocalSnapshot?.activeWorkspaceMode === 'local_blank'
+    initialUsesLocalBlank && initialLocalSnapshot
       ? initialLocalSnapshot.scenarios
       : DEMO_SCENARIOS
   );
@@ -188,7 +212,7 @@ function CashLensApp() {
   const [creatingOnboardingBiz, setCreatingOnboardingBiz] = useState(false);
 
   const [period, setPeriod] = useState<ReportingPeriod>(() =>
-    initialLocalSnapshot?.activeWorkspaceMode === 'local_blank'
+    initialUsesLocalBlank && initialLocalSnapshot
       ? initialLocalSnapshot.period
       : '30d'
   );
@@ -215,6 +239,65 @@ function CashLensApp() {
   const [localImportedFiles, setLocalImportedFiles] = useState<ImportedFileRecord[]>([]);
   const [localReconciliationRecords, setLocalReconciliationRecords] = useState<ReconciliationRecord[]>([]);
 
+  function navigateToRoute(nextRoute: AppRoute, options?: { replace?: boolean }) {
+    currentRouteRef.current = nextRoute;
+    setCurrentRoute(nextRoute);
+    if (typeof window !== 'undefined') {
+      const targetPath = routeToPath(nextRoute);
+      if (window.location.pathname !== targetPath) {
+        if (options?.replace) {
+          window.history.replaceState({}, '', targetPath);
+        } else {
+          window.history.pushState({}, '', targetPath);
+        }
+      }
+    }
+  }
+
+  // Sync browser Back/Forward history navigation
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+    function handlePopState() {
+      const nextRoute = parseAppRoute(window.location.pathname);
+      currentRouteRef.current = nextRoute;
+      setCurrentRoute(nextRoute);
+      setAuthError(null);
+      setActionError(null);
+      if (nextRoute === 'demo') {
+        userExplicitModeRef.current = 'demo';
+        setUserInitiatedDemo(true);
+        setWorkspaceMode('demo');
+        setLocalSettings(DEMO_BUSINESS_SETTINGS);
+        setLocalTransactions(DEMO_TRANSACTIONS);
+        setLocalReceivables(DEMO_RECEIVABLES);
+        setLocalPayables(DEMO_PAYABLES);
+        setLocalScenarios(DEMO_SCENARIOS);
+        setPeriod(DEMO_BUSINESS_SETTINGS.reportingPeriod);
+      } else if (nextRoute === 'workspace') {
+        const persisted = loadLocalBlankWorkspace();
+        if (user) {
+          userExplicitModeRef.current = null;
+          setUserInitiatedDemo(false);
+          setWorkspaceMode('cloud');
+        } else if (persisted?.activeWorkspaceMode === 'local_blank') {
+          userExplicitModeRef.current = 'local_blank';
+          setUserInitiatedDemo(false);
+          setWorkspaceMode('local_blank');
+          setLocalSettings(persisted.business);
+          setLocalTransactions(persisted.transactions);
+          setLocalReceivables(persisted.receivables);
+          setLocalPayables(persisted.payables);
+          setLocalScenarios(persisted.scenarios);
+          setPeriod(persisted.period);
+        } else {
+          navigateToRoute('landing', { replace: true });
+        }
+      }
+    }
+    window.addEventListener('popstate', handlePopState);
+    return () => window.removeEventListener('popstate', handlePopState);
+  }, [user]);
+
   // Subscribe to Firebase Auth
   useEffect(() => {
     const unsub = subscribeToAuth((nextUser) => {
@@ -228,12 +311,30 @@ function CashLensApp() {
         setActiveCloudBusinessId('');
         setUserInitiatedDemo(false);
         setWorkspaceMode((prev) => (prev === 'cloud' ? 'demo' : prev));
-      } else if (!userInitiatedDemo && userExplicitModeRef.current === null) {
+      } else if (
+        currentRouteRef.current === 'workspace' &&
+        !userInitiatedDemo &&
+        userExplicitModeRef.current === null
+      ) {
         setWorkspaceMode('cloud');
       }
     });
     return unsub;
   }, [userInitiatedDemo]);
+
+  // Protect `/app` route against unauthenticated access (unless an explicit local_blank workspace is active)
+  useEffect(() => {
+    if (
+      shouldRedirectUnauthenticatedWorkspace({
+        route: currentRoute,
+        authInitializing,
+        isAuthenticated: Boolean(user),
+        workspaceMode,
+      })
+    ) {
+      navigateToRoute('landing', { replace: true });
+    }
+  }, [currentRoute, authInitializing, user, workspaceMode]);
 
   // Persist local_blank workspace continuously to browser localStorage
   useEffect(() => {
@@ -449,20 +550,52 @@ function CashLensApp() {
   );
 
   async function handleSignIn() {
+    if (authInFlightRef.current) return;
+    authInFlightRef.current = true;
     setAuthLoading(true);
     setAuthError(null);
     setActionError(null);
     try {
+      await signInWithGoogle();
+      setLocalWorkspaceActiveMode('demo');
+      setSavedLocalSnapshot(loadLocalBlankWorkspace());
       userExplicitModeRef.current = null;
       setUserInitiatedDemo(false);
-      await signInWithGoogle();
       setWorkspaceMode('cloud');
       setSelectedTransaction(null);
+      setActiveSection('overview');
+      navigateToRoute('workspace');
     } catch (err) {
-      setAuthError(err instanceof Error ? err.message : 'Google sign-in failed.');
+      const hostname = typeof window !== 'undefined' ? window.location.hostname : undefined;
+      setAuthError(formatAuthErrorMessage(err, hostname));
     } finally {
+      authInFlightRef.current = false;
       setAuthLoading(false);
     }
+  }
+
+  function handleOpenCloudWorkspace() {
+    if (!user) {
+      void handleSignIn();
+      return;
+    }
+    setAuthError(null);
+    setActionError(null);
+    setCloudError(null);
+    setLocalWorkspaceActiveMode('demo');
+    setSavedLocalSnapshot(loadLocalBlankWorkspace());
+    userExplicitModeRef.current = null;
+    setUserInitiatedDemo(false);
+    setWorkspaceMode('cloud');
+    setSelectedTransaction(null);
+    setActiveSection('overview');
+    navigateToRoute('workspace');
+  }
+
+  function handleGoToLanding() {
+    setAuthError(null);
+    setActionError(null);
+    navigateToRoute('landing');
   }
 
   async function handleSignOut() {
@@ -483,29 +616,20 @@ function CashLensApp() {
 
     const persistedLocal = loadLocalBlankWorkspace();
     setSavedLocalSnapshot(persistedLocal);
-    if (persistedLocal?.activeWorkspaceMode === 'local_blank') {
-      userExplicitModeRef.current = 'local_blank';
-      setWorkspaceMode('local_blank');
-      setLocalSettings(persistedLocal.business);
-      setLocalTransactions(persistedLocal.transactions);
-      setLocalReceivables(persistedLocal.receivables);
-      setLocalPayables(persistedLocal.payables);
-      setLocalScenarios(persistedLocal.scenarios);
-      setPeriod(persistedLocal.period);
-    } else {
-      setWorkspaceMode('demo');
-      setLocalSettings(DEMO_BUSINESS_SETTINGS);
-      setLocalTransactions(DEMO_TRANSACTIONS);
-      setLocalReceivables(DEMO_RECEIVABLES);
-      setLocalPayables(DEMO_PAYABLES);
-      setLocalScenarios(DEMO_SCENARIOS);
-      setPeriod(DEMO_BUSINESS_SETTINGS.reportingPeriod);
-    }
+    setWorkspaceMode('demo');
+    setLocalSettings(DEMO_BUSINESS_SETTINGS);
+    setLocalTransactions(DEMO_TRANSACTIONS);
+    setLocalReceivables(DEMO_RECEIVABLES);
+    setLocalPayables(DEMO_PAYABLES);
+    setLocalScenarios(DEMO_SCENARIOS);
+    setPeriod(DEMO_BUSINESS_SETTINGS.reportingPeriod);
     setSelectedTransaction(null);
     setActiveSection('overview');
+    navigateToRoute('landing');
   }
 
   function handleExploreDemo() {
+    setAuthError(null);
     setActionError(null);
     setCloudError(null);
     // Preserve any existing local_blank browser workspace before switching to demo view
@@ -535,11 +659,13 @@ function CashLensApp() {
     setPeriod(DEMO_BUSINESS_SETTINGS.reportingPeriod);
     setSelectedTransaction(null);
     setActiveSection('overview');
+    navigateToRoute('demo');
   }
 
   function handleResumeLocalWorkspace() {
     const persisted = loadLocalBlankWorkspace();
     if (!persisted) return;
+    setAuthError(null);
     setActionError(null);
     setCloudError(null);
     setLocalWorkspaceActiveMode('local_blank');
@@ -555,6 +681,7 @@ function CashLensApp() {
     setPeriod(persisted.period);
     setSelectedTransaction(null);
     setActiveSection('overview');
+    navigateToRoute('workspace');
   }
 
   async function handleStartBlankWorkspace(businessType: BusinessType, businessName: string) {
@@ -616,6 +743,7 @@ function CashLensApp() {
       setPeriod('30d');
       setSelectedTransaction(null);
       setActiveSection('overview');
+      navigateToRoute('workspace');
     } catch (err) {
       const msg = formatFirestoreUserMessage(err);
       setActionError(msg);
@@ -1140,6 +1268,25 @@ function CashLensApp() {
     cloudBusinesses.length === 0 &&
     !cloudError;
 
+  if (currentRoute === 'landing') {
+    return (
+      <LandingPage
+        user={user}
+        authInitializing={authInitializing}
+        authLoading={authLoading}
+        authError={authError}
+        hasSavedLocalWorkspace={Boolean(savedLocalSnapshot)}
+        savedLocalBusinessName={savedLocalSnapshot?.business.name}
+        onExploreDemo={handleExploreDemo}
+        onContinueWithGoogle={handleSignIn}
+        onOpenCloudWorkspace={handleOpenCloudWorkspace}
+        onResumeLocalWorkspace={handleResumeLocalWorkspace}
+        onSignOut={handleSignOut}
+        onDismissAuthError={() => setAuthError(null)}
+      />
+    );
+  }
+
   return (
     <div className="min-h-screen bg-[#F7F8F6] text-[#0F1E36] flex">
       <Sidebar
@@ -1159,8 +1306,10 @@ function CashLensApp() {
           setActiveCloudBusinessId(id);
           setWorkspaceMode('cloud');
           setSelectedTransaction(null);
+          navigateToRoute('workspace');
         }}
         onCreateNewBusiness={() => setActiveSection('settings')}
+        onGoToLanding={handleGoToLanding}
         isAuthenticated={Boolean(user)}
         mobileOpen={mobileNavOpen}
         onCloseMobile={() => setMobileNavOpen(false)}
@@ -1215,6 +1364,7 @@ function CashLensApp() {
                       setActiveCloudBusinessId((prev) => prev || cloudBusinesses[0].id);
                       setWorkspaceMode('cloud');
                       setSelectedTransaction(null);
+                      navigateToRoute('workspace');
                     }}
                     className="font-semibold text-[#0F294A] hover:underline whitespace-nowrap"
                   >
@@ -1227,6 +1377,7 @@ function CashLensApp() {
                       userExplicitModeRef.current = null;
                       setUserInitiatedDemo(false);
                       setWorkspaceMode('cloud');
+                      navigateToRoute('workspace');
                     }}
                     className="font-semibold text-[#0F294A] hover:underline whitespace-nowrap"
                   >
@@ -1236,10 +1387,11 @@ function CashLensApp() {
               ) : (
                 <button
                   type="button"
+                  disabled={authLoading || authInitializing}
                   onClick={handleSignIn}
-                  className="font-semibold text-[#0F294A] hover:underline whitespace-nowrap"
+                  className="font-semibold text-[#0F294A] hover:underline whitespace-nowrap disabled:opacity-50"
                 >
-                  Sign In to Save Your Business
+                  Continue with Google to Save
                 </button>
               )}
               <span className="text-amber-400" aria-hidden="true">
@@ -1293,15 +1445,31 @@ function CashLensApp() {
         )}
 
         {authError && (
-          <div className="bg-red-50 border-b border-red-200 px-4 sm:px-6 lg:px-8 py-2 text-xs text-red-800 flex items-center justify-between gap-3">
-            <span>{authError}</span>
-            <button
-              type="button"
-              onClick={() => setAuthError(null)}
-              className="font-semibold hover:underline shrink-0"
-            >
-              Dismiss
-            </button>
+          <div
+            role="alert"
+            className="bg-red-50 border-b border-red-200 px-4 sm:px-6 lg:px-8 py-2.5 text-xs text-red-900 flex flex-col sm:flex-row sm:items-center justify-between gap-2"
+          >
+            <div className="flex items-start sm:items-center gap-2">
+              <AlertCircle className="w-4 h-4 text-red-700 shrink-0 mt-0.5 sm:mt-0" />
+              <span>{authError}</span>
+            </div>
+            <div className="flex items-center gap-3 shrink-0 pl-6 sm:pl-0">
+              <button
+                type="button"
+                disabled={authLoading || authInitializing}
+                onClick={handleSignIn}
+                className="font-semibold text-[#0F294A] hover:underline shrink-0 disabled:opacity-50"
+              >
+                Retry Google Sign-In
+              </button>
+              <button
+                type="button"
+                onClick={() => setAuthError(null)}
+                className="font-semibold text-red-800 hover:underline shrink-0"
+              >
+                Dismiss
+              </button>
+            </div>
           </div>
         )}
 

@@ -30,6 +30,7 @@ import {
   encodeInvoiceIssueDateNotes,
   encodeTraceabilityNotes,
 } from './traceability';
+import { formatAuthErrorMessage, getAuthDiagnosticCode } from './authErrors';
 import {
   BLUEPRINT_LIMITS,
   type Business,
@@ -41,10 +42,13 @@ import {
   type Transaction,
 } from '../types/finance';
 
+export { formatAuthErrorMessage };
+
 const app = initializeApp(firebaseConfig);
 export const db = getFirestore(app, firebaseConfig.firestoreDatabaseId);
 export const auth = getAuth(app);
 const googleProvider = new GoogleAuthProvider();
+googleProvider.setCustomParameters({ prompt: 'select_account' });
 
 export enum OperationType {
   CREATE = 'create',
@@ -166,9 +170,23 @@ function assertRegisteredWriteTarget(businessId: string, uid: string): string {
 }
 
 export async function signInWithGoogle(): Promise<User> {
-  const result = await signInWithPopup(auth, googleProvider);
-  await ensureUserProfile(result.user);
-  return result.user;
+  const hostname = typeof window !== 'undefined' ? window.location.hostname : undefined;
+  try {
+    const result = await signInWithPopup(auth, googleProvider);
+    await ensureUserProfile(result.user);
+    return result.user;
+  } catch (error) {
+    const diagnosticCode = getAuthDiagnosticCode(error);
+    console.error(
+      'Google Sign-In Error:',
+      JSON.stringify({
+        code: diagnosticCode,
+        hostname: hostname || null,
+        projectId: firebaseConfig.projectId,
+      })
+    );
+    throw new Error(formatAuthErrorMessage(error, hostname));
+  }
 }
 
 export async function signOutUser(): Promise<void> {

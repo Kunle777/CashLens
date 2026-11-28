@@ -63,7 +63,19 @@ async function startServer() {
   } else {
     const distPath = path.resolve(__dirname, 'dist');
     app.use(express.static(distPath));
-    app.get('*', (_req, res) => {
+    app.get('*', (req, res) => {
+      if (req.path === '/api' || req.path.startsWith('/api/')) {
+        res.status(404).json({
+          ok: false,
+          error: 'API endpoint not found.',
+          code: 'API_NOT_FOUND',
+        });
+        return;
+      }
+      if (req.path.startsWith('/assets/')) {
+        res.status(404).type('text/plain').send('Asset not found.');
+        return;
+      }
       const indexFile = path.join(distPath, 'index.html');
       if (fs.existsSync(indexFile)) {
         res.sendFile(indexFile);

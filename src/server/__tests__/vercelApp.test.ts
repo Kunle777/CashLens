@@ -1,5 +1,7 @@
 import assert from 'node:assert/strict';
+import fs from 'node:fs';
 import http from 'node:http';
+import path from 'node:path';
 import test from 'node:test';
 import { createApiApp } from '../app.ts';
 
@@ -107,5 +109,41 @@ test('Unauthenticated requests for registered businesses return 401 JSON and unk
     assert.match(notFoundRes.headers.get('content-type') || '', /application\/json/);
     const notFoundBody = (await notFoundRes.json()) as { code: string };
     assert.equal(notFoundBody.code, 'API_NOT_FOUND');
+
+    const rootApiRes = await fetch(`${baseUrl}/api`);
+    assert.equal(rootApiRes.status, 404);
+    assert.match(rootApiRes.headers.get('content-type') || '', /application\/json/);
+    const rootApiBody = (await rootApiRes.json()) as { code: string };
+    assert.equal(rootApiBody.code, 'API_NOT_FOUND');
   });
+});
+
+test('vercel.json routes /api and /api/* to /api/index while excluding /api from SPA index.html fallback', () => {
+  const raw = fs.readFileSync(path.resolve(process.cwd(), 'vercel.json'), 'utf8');
+  const config = JSON.parse(raw) as {
+    buildCommand: string;
+    outputDirectory: string;
+    functions: Record<string, { includeFiles?: string }>;
+    rewrites: Array<{ source: string; destination: string }>;
+  };
+
+  assert.equal(config.buildCommand, 'npm run build');
+  assert.equal(config.outputDirectory, 'dist');
+  assert.equal(config.functions['api/index.ts']?.includeFiles, 'firebase-applet-config.json');
+
+  const apiExact = config.rewrites.find((r) => r.source === '/api');
+  const apiWildcard = config.rewrites.find((r) => r.source === '/api/(.*)');
+  const spaFallback = config.rewrites.find((r) => r.destination === '/index.html');
+
+  assert.equal(apiExact?.destination, '/api/index');
+  assert.equal(apiWildcard?.destination, '/api/index');
+  assert.ok(spaFallback);
+
+  // Simulate SPA negative-lookahead regex check against paths
+  const spaRegex = new RegExp(`^${spaFallback.source}$`);
+  assert.equal(spaRegex.test('/'), true);
+  assert.equal(spaRegex.test('/demo'), true);
+  assert.equal(spaRegex.test('/app'), true);
+  assert.equal(spaRegex.test('/api'), false);
+  assert.equal(spaRegex.test('/api/health'), false);
 });

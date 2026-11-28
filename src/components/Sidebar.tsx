@@ -24,6 +24,7 @@ interface SidebarProps {
   activeBusinessId: string;
   onSelectSavedBusiness: (businessId: string) => void;
   onCreateNewBusiness: () => void;
+  onGoToLanding?: () => void;
   isAuthenticated: boolean;
   mobileOpen: boolean;
   onCloseMobile: () => void;
@@ -52,6 +53,7 @@ export function Sidebar({
   activeBusinessId,
   onSelectSavedBusiness,
   onCreateNewBusiness,
+  onGoToLanding,
   isAuthenticated,
   mobileOpen,
   onCloseMobile,
@@ -60,37 +62,79 @@ export function Sidebar({
     <div className="flex flex-col h-full bg-[#0C1F38] text-slate-100 w-64 shrink-0 border-r border-slate-900/30">
       {/* Brand Identity */}
       <div className="px-5 py-5 border-b border-white/10 flex items-center justify-between gap-2">
-        <div className="flex items-center gap-2.5 min-w-0">
-          <div
-            aria-hidden="true"
-            className="w-8 h-8 rounded-lg bg-emerald-600/20 border border-emerald-400/30 flex items-center justify-center shrink-0"
+        {onGoToLanding ? (
+          <button
+            type="button"
+            onClick={() => {
+              onGoToLanding();
+              onCloseMobile();
+            }}
+            aria-label="Return to CashLens AI home page"
+            className="flex items-center gap-2.5 min-w-0 text-left group rounded-lg focus:outline-none focus:ring-2 focus:ring-emerald-400"
           >
-            <svg viewBox="0 0 24 24" className="w-4 h-4 text-emerald-400" fill="none">
-              <path
-                d="M4 17L9.5 11.5L13.5 14.5L20 7"
-                stroke="currentColor"
-                strokeWidth="2.2"
-                strokeLinecap="round"
-                strokeLinejoin="round"
-              />
-              <path
-                d="M15.5 7H20V11.5"
-                stroke="currentColor"
-                strokeWidth="2.2"
-                strokeLinecap="round"
-                strokeLinejoin="round"
-              />
-            </svg>
-          </div>
-          <div className="min-w-0">
-            <div className="font-display text-base font-bold tracking-tight text-white leading-tight">
-              CashLens AI
+            <div
+              aria-hidden="true"
+              className="w-8 h-8 rounded-lg bg-emerald-600/20 border border-emerald-400/30 flex items-center justify-center shrink-0"
+            >
+              <svg viewBox="0 0 24 24" className="w-4 h-4 text-emerald-400" fill="none">
+                <path
+                  d="M4 17L9.5 11.5L13.5 14.5L20 7"
+                  stroke="currentColor"
+                  strokeWidth="2.2"
+                  strokeLinecap="round"
+                  strokeLinejoin="round"
+                />
+                <path
+                  d="M15.5 7H20V11.5"
+                  stroke="currentColor"
+                  strokeWidth="2.2"
+                  strokeLinecap="round"
+                  strokeLinejoin="round"
+                />
+              </svg>
             </div>
-            <p className="text-[11px] text-slate-300/90 truncate mt-0.5">
-              Your business finances, understood.
-            </p>
+            <div className="min-w-0">
+              <div className="font-display text-base font-bold tracking-tight text-white leading-tight group-hover:text-emerald-300 transition-colors">
+                CashLens AI
+              </div>
+              <p className="text-[11px] text-slate-300/90 truncate mt-0.5">
+                Your business finances, understood.
+              </p>
+            </div>
+          </button>
+        ) : (
+          <div className="flex items-center gap-2.5 min-w-0">
+            <div
+              aria-hidden="true"
+              className="w-8 h-8 rounded-lg bg-emerald-600/20 border border-emerald-400/30 flex items-center justify-center shrink-0"
+            >
+              <svg viewBox="0 0 24 24" className="w-4 h-4 text-emerald-400" fill="none">
+                <path
+                  d="M4 17L9.5 11.5L13.5 14.5L20 7"
+                  stroke="currentColor"
+                  strokeWidth="2.2"
+                  strokeLinecap="round"
+                  strokeLinejoin="round"
+                />
+                <path
+                  d="M15.5 7H20V11.5"
+                  stroke="currentColor"
+                  strokeWidth="2.2"
+                  strokeLinecap="round"
+                  strokeLinejoin="round"
+                />
+              </svg>
+            </div>
+            <div className="min-w-0">
+              <div className="font-display text-base font-bold tracking-tight text-white leading-tight">
+                CashLens AI
+              </div>
+              <p className="text-[11px] text-slate-300/90 truncate mt-0.5">
+                Your business finances, understood.
+              </p>
+            </div>
           </div>
-        </div>
+        )}
         <button
           type="button"
           onClick={onCloseMobile}
@@ -210,6 +254,19 @@ export function Sidebar({
             <Plus className="w-3.5 h-3.5" />
             <span>New SME Workspace</span>
           </button>
+
+          {onGoToLanding && (
+            <button
+              type="button"
+              onClick={() => {
+                onGoToLanding();
+                onCloseMobile();
+              }}
+              className="w-full px-3 py-1.5 text-[11px] font-medium text-slate-300 hover:text-white hover:underline text-center transition-colors"
+            >
+              Back to Home Page
+            </button>
+          )}
         </div>
       </div>
     </div>
