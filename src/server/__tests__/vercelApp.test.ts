@@ -59,8 +59,8 @@ test('AI Analyst returns an authorized deterministic financial summary when Gemi
       assert.equal(response.status, 200);
       const body = await response.json() as { analysisSource: string; answer: string; structured: { directAnswer: string } };
       assert.equal(body.analysisSource, 'deterministic');
-      assert.match(body.answer, /CashLens recorded invoice sales/);
-      assert.match(body.structured.directAnswer, /cash/);
+      assert.match(body.answer, /collected .* in cash/);
+      assert.match(body.structured.directAnswer, /collected/);
     });
   } finally {
     if (previousKey === undefined) delete process.env.GEMINI_API_KEY;
@@ -81,6 +81,19 @@ test('Analyst grounding rejects unsupported financial values and causal claims',
   assert.equal(isAnalystResponseGrounded(baseAnswer, context), true);
   assert.equal(isAnalystResponseGrounded({ ...baseAnswer, directAnswer: 'Cash expenses were ₦9,000.' }, context), false);
   assert.equal(isAnalystResponseGrounded({ ...baseAnswer, explanation: 'Customers delayed their payments because of poor service.' }, context), false);
+  assert.equal(isAnalystResponseGrounded({
+    ...baseAnswer,
+    directAnswer: 'Expenses were NGN 900.',
+    relevantFigures: [],
+  }, context), true);
+  assert.equal(isAnalystResponseGrounded({
+    ...baseAnswer,
+    explanation: 'Expenses increased by 80%.',
+  }, context), false);
+  assert.equal(isAnalystResponseGrounded({
+    ...baseAnswer,
+    explanation: 'This changed on 2026-10-01.',
+  }, context), false);
 });
 
 test('CORS preflight allows same-host or explicitly configured origins and rejects untrusted origins', async () => {

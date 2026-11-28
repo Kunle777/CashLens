@@ -202,6 +202,7 @@ export type GeminiErrorCategory =
   | 'timeout'
   | 'transient_unavailable'
   | 'model_not_found'
+  | 'invalid_model_response'
   | 'bad_request'
   | 'upstream_error';
 
@@ -267,7 +268,7 @@ export function classifyGeminiError(err: unknown): ClassifiedGeminiError {
     return {
       status: err.status,
       code: err.code,
-      category: 'upstream_error',
+      category: 'invalid_model_response',
       message: 'The AI response could not be validated. Please try again.',
       retryable: false,
       shouldTryFallback: true,
@@ -502,6 +503,17 @@ export interface RetryExecutionOptions {
   randomFn?: () => number;
   operation?: string;
   logger?: GeminiLogger;
+  modelName?: string;
+  onAttemptDiagnostic?: (event: {
+    operation: string;
+    model: string;
+    attempt: number;
+    durationMs: number;
+    outcome: 'success' | 'failure';
+    statusCode: number;
+    failureCategory?: string;
+    timeoutMs: number;
+  }) => void;
 }
 
 async function runWithTimeout<T>(
@@ -567,11 +579,36 @@ export async function executeWithRetry<T>(
         ? Math.max(1, Math.min(attemptTimeoutMs, usableBudgetMs))
         : attemptTimeoutMs;
 
+    const attemptStartedAt = nowFn();
     try {
-      return await runWithTimeout(fn, callTimeoutMs);
+      const result = await runWithTimeout(fn, callTimeoutMs);
+      try {
+        options.onAttemptDiagnostic?.({
+          operation: options.operation ?? 'gemini-request',
+          model: options.modelName ?? 'unknown',
+          attempt: attempt + 1,
+          durationMs: Math.max(0, nowFn() - attemptStartedAt),
+          outcome: 'success',
+          statusCode: 200,
+          timeoutMs: callTimeoutMs,
+        });
+      } catch { /* Diagnostics must never interrupt an AI request. */ }
+      return result;
     } catch (err) {
       lastErr = err;
       const classified = classifyGeminiError(err);
+      try {
+        options.onAttemptDiagnostic?.({
+          operation: options.operation ?? 'gemini-request',
+          model: options.modelName ?? 'unknown',
+          attempt: attempt + 1,
+          durationMs: Math.max(0, nowFn() - attemptStartedAt),
+          outcome: 'failure',
+          statusCode: classified.status,
+          failureCategory: classified.category,
+          timeoutMs: callTimeoutMs,
+        });
+      } catch { /* Diagnostics must never interrupt an AI request. */ }
       // A timed out primary attempt yields its remaining execution window to fallback.
       if (classified.category === 'timeout' && options.retryTimeouts === false) throw err;
       if (!classified.retryable || attempt >= maxRetries) {
@@ -661,6 +698,7 @@ export async function executeGeminiWithFallback<T>(
       attemptTimeoutMs,
       deadlineAtMs,
       nowFn,
+      modelName: config.defaultModel,
       baseRetryDelayMs: retryOptions.baseRetryDelayMs ?? config.baseRetryDelayMs,
       maxJitterMs: retryOptions.maxJitterMs ?? config.maxJitterMs,
     });
@@ -703,6 +741,7 @@ export async function executeGeminiWithFallback<T>(
         attemptTimeoutMs: Math.min(attemptTimeoutMs, remainingBudgetMs),
         deadlineAtMs,
         nowFn,
+        modelName: config.fallbackModel,
         baseRetryDelayMs: retryOptions.baseRetryDelayMs ?? config.baseRetryDelayMs,
         maxJitterMs: retryOptions.maxJitterMs ?? config.maxJitterMs,
       });

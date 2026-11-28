@@ -215,13 +215,23 @@ export function assessDataCompleteness(
       });
     }
 
-    if (!tx.category || !tx.category.trim()) {
+    if (!tx.category || !tx.category.trim() || ['uncategorized', 'unknown', 'n/a'].includes(tx.category.trim().toLowerCase())) {
       issues.push({
         id: `tx-cat-${tx.id}`,
         recordType: 'transaction',
         recordId: tx.id,
         field: 'category',
-        reason: `Transaction on ${tx.date || 'unknown date'} (${tx.counterparty || 'unknown'}) is missing a category.`,
+        reason: `Transaction on ${tx.date || 'unknown date'} is missing a meaningful category.`,
+      });
+    }
+
+    if ((tx.source === 'csv_import' || tx.source === 'excel_import') && !tx.reconciledTransactionId) {
+      issues.push({
+        id: `tx-reconcile-${tx.id}`,
+        recordType: 'transaction',
+        recordId: tx.id,
+        field: 'reconciliation',
+        reason: 'An imported transaction has not been linked to a confirmed ledger match.',
       });
     }
 
@@ -258,6 +268,15 @@ export function assessDataCompleteness(
         reason: `Receivable ${r.invoiceReference || r.id} has an invalid invoice or paid amount.`,
       });
     }
+    if (!isValidIsoDate(r.issueDate || '')) {
+      issues.push({
+        id: `rec-issue-${r.id}`,
+        recordType: 'receivable',
+        recordId: r.id,
+        field: 'issueDate',
+        reason: 'A customer invoice is missing a valid issue date, so period sales timing cannot be confirmed.',
+      });
+    }
   }
 
   for (const p of payables) {
@@ -290,8 +309,8 @@ export function assessDataCompleteness(
     issues,
     summary:
       issues.length === 0
-        ? 'All ledger transactions, receivables, and payables pass completeness checks.'
-        : `${issues.length} data completeness ${issues.length === 1 ? 'issue' : 'issues'} detected requiring review.`,
+        ? 'No tracked data-quality issues were found in the records CashLens processed. This does not confirm that every real business transaction or obligation has been entered.'
+        : `${issues.length} tracked record-quality ${issues.length === 1 ? 'issue was' : 'issues were'} found in the records CashLens processed. CashLens cannot confirm that every real business transaction or obligation has been entered.`,
   };
 }
 

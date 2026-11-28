@@ -127,7 +127,7 @@ function StructuredAnswerView({
       {/* 1. Direct Answer */}
       <div>
         <div className="text-[10px] font-semibold uppercase tracking-wider text-emerald-700 mb-1">
-          Observed Finding · Direct Answer
+          CashLens Analyst
         </div>
         <p className="text-[13px] font-semibold text-[#0F1E36] leading-relaxed">
           {structured.directAnswer}
@@ -138,7 +138,7 @@ function StructuredAnswerView({
       {structured.relevantFigures.length > 0 && (
         <div className="pt-3.5 border-t border-slate-100">
           <div className="text-[10px] font-semibold uppercase tracking-wider text-slate-500 mb-2">
-            Verified Supporting Metrics
+            Figures from your records
           </div>
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-x-6 gap-y-3">
             {structured.relevantFigures.map((fig, idx) => (
@@ -158,7 +158,7 @@ function StructuredAnswerView({
       {structured.explanation && (
         <div className="pt-3.5 border-t border-slate-100">
           <div className="text-[10px] font-semibold uppercase tracking-wider text-slate-500 mb-1">
-            Analytical Explanation
+            More detail
           </div>
           <p className="text-xs text-slate-700 leading-relaxed whitespace-pre-line">
             {structured.explanation}
@@ -170,7 +170,7 @@ function StructuredAnswerView({
       {structured.evidenceTransactions.length > 0 && (
         <div className="pt-3.5 border-t border-slate-100">
           <div className="text-[10px] font-semibold uppercase tracking-wider text-slate-500 mb-2">
-            Supporting Ledger Evidence
+            Supporting records
           </div>
           <div className="overflow-x-auto">
             <table className="w-full text-left border-collapse text-xs">
@@ -211,7 +211,7 @@ function StructuredAnswerView({
             <AlertTriangle className="w-3.5 h-3.5 text-amber-600 shrink-0 mt-0.5" />
             <div>
               <div className="text-[10px] font-semibold uppercase tracking-wider text-amber-800 mb-0.5">
-                Data Gaps & Assumptions
+                Record notes
               </div>
               <p className="text-[11px] text-amber-900/90 leading-relaxed">
                 {structured.missingInfoOrAssumptions}
@@ -224,7 +224,7 @@ function StructuredAnswerView({
       {structured.practicalNextConsideration && (
         <div className="pt-3.5 border-t border-slate-100">
           <div className="text-[10px] font-semibold uppercase tracking-wider text-[#0F294A] mb-0.5">
-            Practical Next Consideration
+            You could also
           </div>
           <p className="text-xs text-[#0F1E36] leading-relaxed">
             {structured.practicalNextConsideration}
@@ -521,7 +521,7 @@ export function AiAnalystPage({
                     {msg.analysisSource === 'deterministic' && (
                       <div className="mb-3 inline-flex items-center gap-1.5 rounded-full bg-blue-50 px-2.5 py-1 text-[10px] font-semibold text-blue-800 border border-blue-100">
                         <ShieldCheck className="h-3 w-3" />
-                        System-generated financial summary · AI unavailable
+                        System-generated summary
                       </div>
                     )}
                     {msg.structured ? (

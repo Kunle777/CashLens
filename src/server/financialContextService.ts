@@ -1620,6 +1620,7 @@ export function buildQuestionFinancialContext(params: {
     },
     dataCompleteness: {
       isComplete: completeness.isComplete,
+      issueCount: completeness.issues.length,
       summary: completeness.summary,
       issues: completeness.issues.slice(0, 6).map((i) => i.reason),
     },
@@ -1664,10 +1665,20 @@ export function buildQuestionFinancialContext(params: {
       (sum, item) => addMinor(sum, item.amountMinor),
       0
     );
+    const supplierTotals = new Map<string, number>();
+    for (const item of supplierOutflows) {
+      const name = item.tx.counterparty.trim();
+      if (!name) continue;
+      supplierTotals.set(name, addMinor(supplierTotals.get(name) || 0, item.amountMinor));
+    }
 
     scopedContext.expenseBreakdownAndEvidence = {
       supplierAndInventoryPaymentsTotal: formatMinorCurrency(supplierPaidMinor, cur),
       supplierAndInventoryPaymentCount: supplierOutflows.length,
+      largestSupplierPayments: [...supplierTotals.entries()]
+        .sort((a, b) => b[1] - a[1])
+        .slice(0, 5)
+        .map(([supplierName, amountMinor]) => ({ supplierName, amount: formatMinorCurrency(amountMinor, cur) })),
       omittedExpenseEvidenceCount: Math.max(0, expenseTxs.length - 12),
       largestExpenseTransactionsInPeriod: expenseTxs.slice(0, 12).map((item) => ({
         date: item.tx.date,

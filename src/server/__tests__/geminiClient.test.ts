@@ -197,6 +197,7 @@ test('classifyGeminiError distinguishes auth, billing, daily quota, transient 42
   const invalidStructured = classifyGeminiError(new GeminiStructuredResponseError('invalid_json'));
   assert.equal(invalidStructured.status, 502);
   assert.equal(invalidStructured.code, 'GEMINI_INVALID_STRUCTURED_RESPONSE');
+  assert.equal(invalidStructured.category, 'invalid_model_response');
   assert.equal(invalidStructured.shouldTryFallback, true);
   assert.match(invalidStructured.message, /could not be validated/i);
 

@@ -5,6 +5,7 @@ import {
   classifyGeminiError,
   executeGeminiWithFallback,
   GeminiExecutionError,
+  GeminiStructuredResponseError,
   getGeminiClient,
   getGeminiConfig,
   isGeminiApiKeyConfigured,
@@ -20,7 +21,7 @@ import {
   retrieveScopedBusinessLedger,
   type WorkspaceSnapshotInput,
 } from './financialContextService.ts';
-import { buildDeterministicAnalystAnswer, formatDeterministicAnalystAnswer } from './deterministicAnalyst.ts';
+import { buildDeterministicAnalystAnswer, formatDeterministicAnalystAnswer, isAmbiguousAnalystFollowUp, resolveAnalystQuestion } from './deterministicAnalyst.ts';
 import {
   buildExtractionPromptContext,
   normalizeAndValidateExtractedEntry,
@@ -139,28 +140,59 @@ function formatStructuredAnswerText(s: AnalystStructuredAnswer): string {
   return lines.join('\n');
 }
 
+function normalizedMoneyClaims(value: string): number[] {
+  const claims: number[] = [];
+  const pattern = /(?:\bNGN\b|[\u20a6$€£¥])\s*(-?\d[\d,]*(?:\.\d+)?)\s*([kmb])?/gi;
+  for (const match of value.matchAll(pattern)) {
+    const amount = Number(match[1].replace(/,/g, ''));
+    const multiplier = match[2]?.toLowerCase() === 'k' ? 1_000 : match[2]?.toLowerCase() === 'm' ? 1_000_000 : match[2]?.toLowerCase() === 'b' ? 1_000_000_000 : 1;
+    if (Number.isFinite(amount)) claims.push(Math.round(amount * multiplier * 100) / 100);
+  }
+  return claims;
+}
+
 export function isAnalystResponseGrounded(
   answer: AnalystStructuredAnswer,
   verifiedContext: Record<string, unknown>
 ): boolean {
   const contextText = JSON.stringify(verifiedContext);
-  const responseText = [
-    answer.directAnswer,
-    answer.explanation,
-    answer.missingInfoOrAssumptions,
-  ].join(' ');
-  const claimedMoney = responseText.match(/(?:₦|NGN\s*)-?[\d,]+(?:\.\d+)?/g) || [];
-  if (claimedMoney.some((amount) => !contextText.includes(amount.replace(/\s+/g, ' ')))) return false;
-  const claimedPercentages = responseText.match(/\b\d+(?:\.\d+)?%/g) || [];
-  if (claimedPercentages.some((percentage) => !contextText.includes(percentage))) return false;
+  const responseText = [answer.directAnswer, answer.explanation, answer.missingInfoOrAssumptions].join(' ');
+  const supportedMoney = new Set<number>();
+  const supportedPercentages = new Set<number>();
+  const visit = (value: unknown, key = ''): void => {
+    if (typeof value === 'string') {
+      normalizedMoneyClaims(value).forEach((amount) => supportedMoney.add(amount));
+      if (/percent|percentage|pct|share/i.test(key)) {
+        const numeric = Number(value.replace(/[^\d.+-]/g, ''));
+        if (Number.isFinite(numeric)) supportedPercentages.add(numeric);
+      }
+      return;
+    }
+    if (typeof value === 'number' && /percent|percentage|pct|share/i.test(key) && Number.isFinite(value)) {
+      supportedPercentages.add(value);
+      return;
+    }
+    if (Array.isArray(value)) {
+      value.forEach((item) => visit(item, key));
+      return;
+    }
+    if (value && typeof value === 'object') {
+      Object.entries(value as Record<string, unknown>).forEach(([childKey, child]) => visit(child, childKey));
+    }
+  };
+  visit(verifiedContext);
+
+  if (normalizedMoneyClaims(responseText).some((amount) => !supportedMoney.has(amount))) return false;
+  const claimedPercentages = [...responseText.matchAll(/\b(\d+(?:\.\d+)?)%/g)].map((match) => Number(match[1]));
+  if (claimedPercentages.some((percentage) => !supportedPercentages.has(percentage))) return false;
+  const claimedDates = responseText.match(/\b\d{4}-\d{2}-\d{2}\b/g) || [];
+  if (claimedDates.some((date) => !contextText.includes(date))) return false;
   if (answer.relevantFigures.some((item) => !contextText.includes(item.value))) return false;
   if (answer.evidenceTransactions.some((item) =>
     !contextText.includes(item.date) || !contextText.includes(item.counterparty) ||
     !contextText.includes(item.amount) || !contextText.includes(item.referenceOrNote)
   )) return false;
-  // The ledger supports arithmetic comparisons, but does not establish behavioral or
-  // operational causes. Use the deterministic explanation for causal assertions.
-  if (/because|caused by|driven by|result(?:ing)? from|customers? (?:delayed|stopped|increased)|suppliers? (?:raised|increased)/i.test(responseText)) return false;
+  if (/customers? (?:delayed|stopped|increased|reduced)|suppliers? (?:raised|increased|reduced) prices|prices? (?:rose|increased|fell) because/i.test(responseText)) return false;
   return true;
 }
 
@@ -447,6 +479,12 @@ export function createApiApp(): express.Express {
         return;
       }
 
+      const safeHistory = Array.isArray(history)
+        ? history.filter((item) => item && (item.role === 'user' || item.role === 'model') && typeof item.text === 'string' && item.text.trim())
+          .slice(-4).map((item) => ({ role: item.role, text: item.text.slice(0, 600) }))
+        : [];
+      const contextQuestion = resolveAnalystQuestion(question.trim(), safeHistory);
+
       const safePeriod: ReportingPeriod =
         selectedPeriod && VALID_PERIODS.has(selectedPeriod) ? selectedPeriod : '30d';
 
@@ -466,11 +504,11 @@ export function createApiApp(): express.Express {
       const contextStartedAt = Date.now();
       const { scopedContext, meta, insufficientData } = buildQuestionFinancialContext({
         ledger,
-        question: question.trim(),
+        question: contextQuestion,
         selectedPeriod: safePeriod,
       });
       const contextDurationMs = Date.now() - contextStartedAt;
-      const deterministic = buildDeterministicAnalystAnswer(scopedContext, question.trim());
+      const deterministic = buildDeterministicAnalystAnswer(scopedContext, contextQuestion);
       deterministicFallback = { answer: deterministic, meta };
       const deterministicResponse = () => res.json({
         answer: formatDeterministicAnalystAnswer(deterministic),
@@ -478,6 +516,19 @@ export function createApiApp(): express.Express {
         meta,
         analysisSource: 'deterministic',
       });
+
+      if (isAmbiguousAnalystFollowUp(question.trim()) && contextQuestion === question.trim()) {
+        const clarification: AnalystStructuredAnswer = {
+          directAnswer: 'Which figure are you referring to? Tell me the amount or expense you mean, and I’ll check it against this business’s records.',
+          relevantFigures: [],
+          explanation: '',
+          evidenceTransactions: [],
+          missingInfoOrAssumptions: '',
+          practicalNextConsideration: '',
+        };
+        res.json({ answer: clarification.directAnswer, structured: clarification, meta, analysisSource: 'deterministic' });
+        return;
+      }
 
       // Vercel is configured for 30 seconds. Stop application work by 25.5 seconds,
       // leaving 4.5 seconds for platform overhead and a 1.5-second response window
@@ -509,6 +560,10 @@ export function createApiApp(): express.Express {
       const systemInstruction = [
         'You are CashLens AI Analyst, a practical financial intelligence assistant for Nigerian small and medium-sized business owners.',
         'Use conversational, concise, non-technical language suited to a busy SME owner.',
+        'Answer the latest question first. Keep routine answers focused and avoid repeating the dashboard.',
+        'A short topic hint may be included with a follow-up question. It identifies the subject only; use only the freshly retrieved scoped financial context for financial facts.',
+        'Do not claim that the business records are complete just because processing succeeded. State only tracked data-quality findings and explain that completeness against real-world activity cannot be verified from the ledger alone.',
+        'Distinguish invoice sales from money collected, unpaid invoices from money received, supplier bills from expenses already paid, and cash movement from profit. Do not state a cause or recommendation unless the supplied records support it; describe observed changes and qualify what cannot be confirmed.',
         'You MUST answer strictly from the verified, question-scoped financial context supplied below.',
         '',
         'STRICT GUARDRAILS:',
@@ -530,29 +585,26 @@ export function createApiApp(): express.Express {
         JSON.stringify(scopedContext, null, 2),
       ].join('\n');
 
-      const sanitizedHistory = Array.isArray(history)
-        ? history
-            .filter(
-              (item) =>
-                item &&
-                (item.role === 'user' || item.role === 'model') &&
-                typeof item.text === 'string' &&
-                item.text.trim().length > 0
-            )
-            .slice(-4)
-            .map((item) => ({
-              role: item.role,
-              parts: [{ text: item.text.slice(0, 600) }],
-            }))
-        : [];
+      // Previous assistant messages may contain amounts from an earlier workspace. Keep only a
+      // safe topic hint in the current question; never send prior financial answers to Gemini.
+      const sanitizedHistory: Array<{ role: 'user' | 'model'; parts: Array<{ text: string }> }> = [];
 
-      const promptBytes = Buffer.byteLength(systemInstruction, 'utf8');
+      const promptBytes = Buffer.byteLength(systemInstruction, 'utf8') +
+        Buffer.byteLength(JSON.stringify(sanitizedHistory), 'utf8') +
+        Buffer.byteLength(question.trim(), 'utf8');
+      const requestClass = /\b(receivable|owe me|overdue|customer)\b/i.test(question) ? 'receivables'
+        : /\b(payable|bill|supplier|owe to)\b/i.test(question) ? 'payables'
+        : /\b(expense|spend|cost)\b/i.test(question) ? 'expenses'
+        : /\b(sales|collect|received)\b/i.test(question) ? 'sales_and_collections'
+        : /\b(cash|balance|afford|runway)\b/i.test(question) ? 'cash_position'
+        : 'general';
       console.info('[Analyst] Request prepared', JSON.stringify({
         ledgerDurationMs,
         ...dataPhaseDurations,
         contextDurationMs,
         promptPreparationMs: Date.now() - promptStartedAt,
         promptBytes,
+        requestClass,
         historyTurns: sanitizedHistory.length,
         recordsEvaluated: meta.recordsEvaluated,
       }));
@@ -638,11 +690,15 @@ export function createApiApp(): express.Express {
           });
 
           return chat.sendMessage({
-            message: question.trim(),
+            message: contextQuestion,
             config: chatConfig,
-          }).then((response) =>
-            parseValidatedGeminiJson<AnalystStructuredAnswer>(response.text, isAnalystStructuredAnswer)
-          );
+          }).then((response) => {
+            const parsed = parseValidatedGeminiJson<AnalystStructuredAnswer>(response.text, isAnalystStructuredAnswer);
+            if (!isAnalystResponseGrounded(parsed, scopedContext)) {
+              throw new GeminiStructuredResponseError('invalid_schema');
+            }
+            return parsed;
+          });
         },
         cfg,
         {
@@ -651,6 +707,7 @@ export function createApiApp(): express.Express {
           fallbackReserveMs,
           maxRetries: 1,
           retryTimeouts: false,
+          onAttemptDiagnostic: (event) => console.info('[Analyst] Model attempt', JSON.stringify(event)),
         }
       );
       const modelDurationMs = Date.now() - modelStartedAt;
@@ -685,6 +742,9 @@ export function createApiApp(): express.Express {
         contextDurationMs,
         modelDurationMs,
         promptBytes,
+        outputBytes: Buffer.byteLength(JSON.stringify(boundedStructured), 'utf8'),
+        requestClass,
+        responseValidation: 'passed',
         usedFallback: execution.usedFallback,
         recordsEvaluated: meta.recordsEvaluated,
       }));

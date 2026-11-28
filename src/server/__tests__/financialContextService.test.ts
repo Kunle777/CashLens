@@ -6,7 +6,7 @@ import {
   resolveQuestionIntentAndPeriod,
   retrieveScopedBusinessLedger,
 } from '../financialContextService';
-import { buildDeterministicAnalystAnswer } from '../deterministicAnalyst';
+import { buildDeterministicAnalystAnswer, resolveAnalystQuestion } from '../deterministicAnalyst';
 
 test('resolveQuestionIntentAndPeriod detects explicit month, last month, this week, 90d, ytd, and fallback', () => {
   const oct = resolveQuestionIntentAndPeriod(
@@ -133,36 +133,74 @@ test('Analyst context separates issued invoice sales from collections and marks 
   assert.equal(receivables.find((item) => item.invoiceReference === 'INV-4')?.dueDateStatus, 'not_yet_due');
 });
 
-test('deterministic Analyst explains cash movement using verified metrics and qualifies missing data', () => {
+test('deterministic Analyst explains cash movement in plain language using verified metrics', () => {
   const answer = buildDeterministicAnalystAnswer({
     resolvedPeriod: { label: 'November', comparisonPeriodLabel: 'October' },
     coreCashMetrics: {
-      recordedInvoiceSalesInPeriod: '₦1,000', totalIncomeReceivedInPeriod: '₦600',
-      totalExpensesPaidInPeriod: '₦900', netCashMovementInPeriod: '-₦300',
-      closingCashAtPeriodEnd: '₦700', outstandingReceivablesTotal: '₦800',
-      overdueReceivablesTotal: '₦400', outstandingPayablesTotal: '₦200',
-      upcomingPayablesWithin30Days: '₦100', upcomingPayablesWithin30DaysCount: 1,
+      recordedInvoiceSalesInPeriod: '\u20a61,000', totalIncomeReceivedInPeriod: '\u20a6600',
+      totalExpensesPaidInPeriod: '\u20a6900', netCashMovementInPeriod: '-\u20a6300',
+      closingCashAtPeriodEnd: '\u20a6700', outstandingReceivablesTotal: '\u20a6800',
+      overdueReceivablesTotal: '\u20a6400', outstandingPayablesTotal: '\u20a6200',
+      upcomingPayablesWithin30Days: '\u20a6100', upcomingPayablesWithin30DaysCount: 1,
       receivablesWithUnknownDueDateCount: 1,
       payablesWithUnknownDueDateCount: 1,
     },
     periodOverPeriodComparison: {
-      currentIncome: '₦600', previousIncome: '₦500', incomeDelta: '+₦100',
-      currentExpenses: '₦900', previousExpenses: '₦700', expenseDelta: '+₦200',
-      recordedInvoiceSalesDelta: '+₦100', recordedInvoiceSalesPrevious: '₦900',
+      currentIncome: '\u20a6600', previousIncome: '\u20a6500', incomeDelta: '+\u20a6100',
+      currentExpenses: '\u20a6900', previousExpenses: '\u20a6700', expenseDelta: '+\u20a6200',
+      recordedInvoiceSalesDelta: '+\u20a6100', recordedInvoiceSalesPrevious: '\u20a6900',
     },
-    categoryTotals: { expenseCategories: [{ category: 'Stock', totalFormatted: '₦500' }] },
-    dataCompleteness: { isComplete: false, summary: 'Some imports have not been reviewed.' },
+    categoryTotals: { expenseCategories: [{ category: 'Stock', totalFormatted: '\u20a6500' }] },
+    dataCompleteness: { isComplete: false, summary: 'Some imports have not been reviewed.', issues: ['An imported transaction has not been linked to a confirmed ledger match.'] },
   }, 'Why is my cash position reducing even though sales increased?');
-  assert.match(answer.directAnswer, /invoice sales of ₦1,000/);
-  assert.match(answer.directAnswer, /collected ₦600/);
-  assert.match(answer.directAnswer, /expenses paid were ₦900/);
-  assert.match(answer.explanation, /do not establish why they occurred/);
-  assert.match(answer.explanation, /due date/);
-  assert.match(answer.explanation, /increased by ₦100/);
-  assert.match(answer.explanation, /Historical receivable balances are not available/);
-  assert.match(answer.explanation, /due within 30 days/);
-  assert.match(answer.missingInfoOrAssumptions, /System-generated/);
-  assert.doesNotMatch(answer.directAnswer + answer.explanation, /customers delayed|supplier price|because of/i);
+  const allText = [answer.directAnswer, answer.explanation, answer.missingInfoOrAssumptions].join(' ');
+  assert.match(allText, /Sales recorded through invoices.*\u20a61,000/);
+  assert.match(allText, /collected \u20a6600 in cash/);
+  assert.match(allText, /paid \u20a6900 in expenses/);
+  assert.match(allText, /cash movement of -\u20a6300/);
+  assert.match(allText, /changed by \+\u20a6100/);
+  assert.match(answer.missingInfoOrAssumptions, /cannot confirm that every business transaction/);
+  assert.doesNotMatch(allText, /ledger is fully complete|all records are complete/i);
+  assert.doesNotMatch(allText, /customers delayed|supplier price|because of/i);
+});
+
+test('deterministic Analyst ranks largest expenses and keeps explanations evidence-based', () => {
+  const context = {
+    resolvedPeriod: { label: 'last 30 days' },
+    categoryTotals: { expenseCategories: [
+      { category: 'Stock purchases', totalFormatted: '\u20a63,920,000' },
+      { category: 'Rent', totalFormatted: '\u20a6820,000' },
+      { category: 'Transport', totalFormatted: '\u20a6795,000' },
+    ] },
+    dataCompleteness: { summary: 'Some imports have not been reviewed.', issues: ['An imported transaction has not been linked to a confirmed ledger match.'] },
+  };
+  const answer = buildDeterministicAnalystAnswer(context, 'What are my biggest expenses?');
+  assert.match(answer.directAnswer, /1\. Stock purchases.*3,920,000/);
+  assert.match(answer.directAnswer, /2\. Rent.*820,000/);
+  assert.match(answer.directAnswer, /3\. Transport.*795,000/);
+  assert.match(answer.explanation, /do not establish why/i);
+  assert.match(answer.missingInfoOrAssumptions, /cannot confirm that every business transaction/);
+});
+
+test('Analyst follow-up resolves from prior user topic only, without using model answers as evidence', () => {
+  assert.equal(resolveAnalystQuestion('Why is it so high?', [
+    { role: 'user', text: 'What are my biggest expenses?' },
+    { role: 'model', text: 'Stock is high because your supplier raised prices.' },
+  ]), 'Why is it so high? (follow-up about the recorded expenses)');
+  assert.equal(resolveAnalystQuestion('How much cash did I collect?', []), 'How much cash did I collect?');
+});
+
+test('deterministic Analyst answers supplier payment follow-ups from recorded payment evidence', () => {
+  const answer = buildDeterministicAnalystAnswer({
+    resolvedPeriod: { label: 'November' },
+    expenseBreakdownAndEvidence: { largestSupplierPayments: [
+      { supplierName: 'Stock Supplier A', amount: '\u20a6750,000' },
+      { supplierName: 'Stock Supplier B', amount: '\u20a6300,000' },
+    ] },
+  }, 'Which supplier received the most?');
+  assert.match(answer.directAnswer, /Stock Supplier A/);
+  assert.match(answer.directAnswer, /750,000/);
+  assert.doesNotMatch(answer.directAnswer, /because|raised prices/i);
 });
 
 test('retrieveScopedBusinessLedger handles local-preview workspaces and sanitizes invalid snapshot inputs', async () => {
@@ -223,6 +261,10 @@ test('retrieveScopedBusinessLedger handles local-preview workspaces and sanitize
     (dirtyContext.scopedContext.dataCompleteness as { isComplete: boolean }).isComplete,
     false
   );
+  const dirtyCompleteness = dirtyContext.scopedContext.dataCompleteness as { summary: string };
+  assert.match(dirtyCompleteness.summary, /records CashLens processed/);
+  assert.match(dirtyCompleteness.summary, /cannot confirm that every real business transaction/);
+  assert.doesNotMatch(dirtyCompleteness.summary, /fully complete|all records are complete/i);
 
   // Editing an existing demo transaction or openingCashBalance without changing row count must still be reflected
   const editedDemoTxs = DEMO_TRANSACTIONS.map((tx, idx) =>
