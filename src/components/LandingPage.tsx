@@ -19,6 +19,8 @@ import {
 import { calculateFinancialMetrics, formatCurrency } from '../lib/finance';
 import { GoogleMark } from './GoogleMark';
 
+const cashLensLogo = new URL('../data/logo.png', import.meta.url).href;
+
 interface LandingPageProps {
   user: User | null;
   authInitializing: boolean;
@@ -104,30 +106,14 @@ export function LandingPage({
         <div className="max-w-[1200px] mx-auto px-4 sm:px-6 lg:px-8 h-16 flex items-center justify-between gap-3 sm:gap-8">
           <a
             href="#top"
+            aria-label="CashLens AI home"
             className="flex items-center gap-2.5 text-[#0F1E36] whitespace-nowrap shrink-0"
           >
-            <span
-              aria-hidden="true"
-              className="w-8 h-8 rounded-lg bg-[#0C1F38] flex items-center justify-center shrink-0"
-            >
-              <svg viewBox="0 0 24 24" className="w-4 h-4 text-emerald-400" fill="none">
-                <path
-                  d="M4 17L9.5 11.5L13.5 14.5L20 7"
-                  stroke="currentColor"
-                  strokeWidth="2.2"
-                  strokeLinecap="round"
-                  strokeLinejoin="round"
-                />
-                <path
-                  d="M15.5 7H20V11.5"
-                  stroke="currentColor"
-                  strokeWidth="2.2"
-                  strokeLinecap="round"
-                  strokeLinejoin="round"
-                />
-              </svg>
-            </span>
-            <span className="font-display text-base font-bold tracking-tight">CashLens AI</span>
+            <img
+              src={cashLensLogo}
+              alt="CashLens AI logo: See. Understand. Grow."
+              className="h-10 w-[120px] shrink-0 object-cover object-center sm:h-11 sm:w-[140px]"
+            />
           </a>
 
           <nav

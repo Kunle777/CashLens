@@ -11,6 +11,8 @@ import {
 } from 'lucide-react';
 import type { BusinessSettings, NavSection } from '../types/finance';
 
+const cashLensLogo = new URL('../data/logo.png', import.meta.url).href;
+
 interface SidebarProps {
   activeSection: NavSection;
   onSelectSection: (section: NavSection) => void;
@@ -72,67 +74,21 @@ export function Sidebar({
             aria-label="Return to CashLens AI home page"
             className="flex items-center gap-2.5 min-w-0 text-left group rounded-lg focus:outline-none focus:ring-2 focus:ring-emerald-400"
           >
-            <div
-              aria-hidden="true"
-              className="w-8 h-8 rounded-lg bg-emerald-600/20 border border-emerald-400/30 flex items-center justify-center shrink-0"
-            >
-              <svg viewBox="0 0 24 24" className="w-4 h-4 text-emerald-400" fill="none">
-                <path
-                  d="M4 17L9.5 11.5L13.5 14.5L20 7"
-                  stroke="currentColor"
-                  strokeWidth="2.2"
-                  strokeLinecap="round"
-                  strokeLinejoin="round"
-                />
-                <path
-                  d="M15.5 7H20V11.5"
-                  stroke="currentColor"
-                  strokeWidth="2.2"
-                  strokeLinecap="round"
-                  strokeLinejoin="round"
-                />
-              </svg>
-            </div>
-            <div className="min-w-0">
-              <div className="font-display text-base font-bold tracking-tight text-white leading-tight group-hover:text-emerald-300 transition-colors">
-                CashLens AI
-              </div>
-              <p className="text-[11px] text-slate-300/90 truncate mt-0.5">
-                Your business finances, understood.
-              </p>
-            </div>
+            <span className="block w-[176px] h-[52px] shrink-0 overflow-hidden rounded-md bg-white">
+              <img
+                src={cashLensLogo}
+                alt="CashLens AI logo: See. Understand. Grow."
+                className="h-full w-full object-cover object-center"
+              />
+            </span>
           </button>
         ) : (
-          <div className="flex items-center gap-2.5 min-w-0">
-            <div
-              aria-hidden="true"
-              className="w-8 h-8 rounded-lg bg-emerald-600/20 border border-emerald-400/30 flex items-center justify-center shrink-0"
-            >
-              <svg viewBox="0 0 24 24" className="w-4 h-4 text-emerald-400" fill="none">
-                <path
-                  d="M4 17L9.5 11.5L13.5 14.5L20 7"
-                  stroke="currentColor"
-                  strokeWidth="2.2"
-                  strokeLinecap="round"
-                  strokeLinejoin="round"
-                />
-                <path
-                  d="M15.5 7H20V11.5"
-                  stroke="currentColor"
-                  strokeWidth="2.2"
-                  strokeLinecap="round"
-                  strokeLinejoin="round"
-                />
-              </svg>
-            </div>
-            <div className="min-w-0">
-              <div className="font-display text-base font-bold tracking-tight text-white leading-tight">
-                CashLens AI
-              </div>
-              <p className="text-[11px] text-slate-300/90 truncate mt-0.5">
-                Your business finances, understood.
-              </p>
-            </div>
+          <div className="block w-[176px] h-[52px] shrink-0 overflow-hidden rounded-md bg-white">
+            <img
+              src={cashLensLogo}
+              alt="CashLens AI logo: See. Understand. Grow."
+              className="h-full w-full object-cover object-center"
+            />
           </div>
         )}
         <button
