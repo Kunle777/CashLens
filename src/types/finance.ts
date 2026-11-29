@@ -368,6 +368,35 @@ export interface AnalystStructuredAnswer {
   illustrativeAssumptions?: string;
 }
 
+/**
+ * Stable, privacy-safe reason codes identifying which grounding rule rejected
+ * a model response. Codes name the failed check only; they never carry claim
+ * text, amounts, counterparties, or other financial PII.
+ */
+export type AnalystGroundingReasonCode =
+  | 'relevant_figure_unknown_metric'
+  | 'relevant_figure_value_mismatch'
+  | 'relevant_figure_denominator_missing'
+  | 'relevant_figure_delta_missing'
+  | 'unsupported_month_label'
+  | 'unsupported_causal_claim'
+  | 'unsupported_date'
+  | 'currency_mismatch'
+  | 'money_missing_attribution'
+  | 'money_value_mismatch'
+  | 'money_missing_citation'
+  | 'ungrounded_percentage'
+  | 'nonfinite_percentage'
+  | 'unsupported_trend_invoice_sales'
+  | 'unsupported_trend_expenses'
+  | 'unsupported_trend_collections'
+  | 'unsupported_trend_cash_position'
+  | 'unsupported_trend_snapshot'
+  | 'unsupported_expenses_exceed_collections'
+  | 'unsupported_advisory_causal'
+  | 'unmarked_recommendation_figure'
+  | 'unmarked_illustrative_figure';
+
 export interface AnalystResponseMetadata {
   resolvedPeriodLabel: string;
   startDate: string;

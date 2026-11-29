@@ -1,4 +1,6 @@
 import { GoogleGenAI, type GenerateContentConfig } from '@google/genai';
+import type { AnalystGroundingReasonCode } from '../types/finance.ts';
+import { truncateAnalystProseToSentence } from './analystGrounding.ts';
 
 export const DEFAULT_GEMINI_MODEL = 'gemini-4-hydrogen';
 export const DEFAULT_FALLBACK_MODEL = 'gemini-3.1-flash-lite';
@@ -48,7 +50,9 @@ export class GeminiStructuredResponseError extends Error {
       | 'schema_validation_failed'
       | 'grounding_validation_failed'
       | 'provider_blocked_response',
-    readonly providerMetadata?: GeminiSafeResponseMetadata
+    readonly providerMetadata?: GeminiSafeResponseMetadata,
+    /** Privacy-safe grounding rule code; set only when reason is grounding_validation_failed. */
+    readonly groundingReasonCode?: AnalystGroundingReasonCode
   ) {
     super(`Gemini structured response rejected: ${reason}`);
     this.name = 'GeminiStructuredResponseError';
@@ -235,15 +239,16 @@ export function parseAnalystStructuredResponse(response: unknown): {
 
   return {
     answer: {
-      directAnswer: parsed.directAnswer.trim().slice(0, 900),
+      directAnswer: truncateAnalystProseToSentence(parsed.directAnswer, 900),
+      // Full figure list: grounding validates every cited figure; the eight-item display cap applies in app.ts.
       relevantFigures: (figures as Array<{
         metricId: string; label: string; value: string; basis: string; periodStartDate: string; periodEndDate: string;
-      }>).slice(0, 8),
-      explanation: (parsed.explanation as string | undefined)?.trim().slice(0, 1800) || '',
+      }>),
+      explanation: truncateAnalystProseToSentence(parsed.explanation as string | undefined, 1800),
       evidenceTransactions: (evidence as Array<{ date: string; counterparty: string; amount: string; referenceOrNote: string }>).slice(0, 10),
-      missingInfoOrAssumptions: (parsed.missingInfoOrAssumptions as string | undefined)?.trim().slice(0, 1000) || '',
-      practicalNextConsideration: (parsed.practicalNextConsideration as string | undefined)?.trim().slice(0, 500) || '',
-      illustrativeAssumptions: (parsed.illustrativeAssumptions as string | undefined)?.trim().slice(0, 1000) || '',
+      missingInfoOrAssumptions: truncateAnalystProseToSentence(parsed.missingInfoOrAssumptions as string | undefined, 1000),
+      practicalNextConsideration: truncateAnalystProseToSentence(parsed.practicalNextConsideration as string | undefined, 500),
+      illustrativeAssumptions: truncateAnalystProseToSentence(parsed.illustrativeAssumptions as string | undefined, 1000),
     },
     providerMetadata: metadata,
   };
@@ -741,6 +746,7 @@ export interface RetryExecutionOptions {
     statusCode: number;
     failureCategory?: string;
     failureReasonCode?: string;
+    groundingReasonCode?: AnalystGroundingReasonCode;
     providerMetadata?: GeminiSafeResponseMetadata;
     thinkingLevel: string;
     timeoutMs: number;
@@ -840,7 +846,11 @@ export async function executeWithRetry<T>(
           failureCategory: classified.category,
           thinkingLevel: isThinkingEnabledForModel(options.modelName ?? '') ? 'LOW' : 'off',
           ...(err instanceof GeminiStructuredResponseError
-            ? { failureReasonCode: err.reason, providerMetadata: err.providerMetadata }
+            ? {
+              failureReasonCode: err.reason,
+              providerMetadata: err.providerMetadata,
+              ...(err.groundingReasonCode ? { groundingReasonCode: err.groundingReasonCode } : {}),
+            }
             : {}),
           timeoutMs: callTimeoutMs,
         });

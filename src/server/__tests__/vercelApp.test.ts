@@ -4,7 +4,7 @@ import http from 'node:http';
 import path from 'node:path';
 import test from 'node:test';
 import { createApiApp, formatAnalystConversationContext, isAnalystResponseGrounded, sanitizeAnalystUserHistory } from '../app.ts';
-import { buildAnalystMetricEvidence, normalizeGroundedAnalystEvidence } from '../analystGrounding.ts';
+import { buildAnalystMetricEvidence, normalizeGroundedAnalystEvidence, truncateAnalystProseToSentence, validateAnalystResponseGrounding } from '../analystGrounding.ts';
 import { buildAnalystPromptPack, measurePromptPackBytes, resolvePromptFocus } from '../analystPromptContext.ts';
 import { buildQuestionFinancialContext, retrieveScopedBusinessLedger } from '../financialContextService.ts';
 import { routeAnalystModel } from '../analystModelRouter.ts';
@@ -548,4 +548,210 @@ test('evidence validation keeps the genuine citation when mixed with a fabricate
   ], context);
   assert.equal(kept.length, 1);
   assert.equal(kept[0].referenceOrNote, 'TX-1');
+});
+
+test('grounding failures report the exact failed rule as a stable reason code', () => {
+  const context = groundingFixture();
+  const valid = validateAnalystResponseGrounding(answer('Cash collected was NGN 600.', [figure('cash_collections.current', 'NGN 600')]), context);
+  assert.equal(valid.grounded, true);
+  assert.equal(valid.reasonCode, null);
+  const inventedAmount = validateAnalystResponseGrounding(answer('Cash collected was NGN 950.', []), context);
+  assert.equal(inventedAmount.grounded, false);
+  assert.equal(inventedAmount.reasonCode, 'money_value_mismatch');
+  const inventedPercent = validateAnalystResponseGrounding(answer('Collections rose 85% this period.', [figure('cash_collections.current', 'NGN 600')]), context);
+  assert.equal(inventedPercent.grounded, false);
+  assert.equal(inventedPercent.reasonCode, 'ungrounded_percentage');
+  const unknownMetric = validateAnalystResponseGrounding(answer('Cash collected was NGN 600.', [figure('cash_collections.fabricated', 'NGN 600')]), context);
+  assert.equal(unknownMetric.reasonCode, 'relevant_figure_unknown_metric');
+  const wrongValue = validateAnalystResponseGrounding(answer('Cash collected was NGN 600.', [figure('cash_collections.current', 'NGN 500')]), context);
+  assert.equal(wrongValue.reasonCode, 'relevant_figure_value_mismatch');
+  const causal = validateAnalystResponseGrounding(answer('Stock purchases caused the cash position to fall.', []), context);
+  assert.equal(causal.reasonCode, 'unsupported_causal_claim');
+});
+test('computed expense shares pass only when supported by deterministic evidence', () => {
+  const context = {
+    ...groundingFixture(),
+    categoryTotals: { expenseCategories: [{ category: 'Stock purchases', totalFormatted: 'NGN 700', sharePercent: 77.8 }] },
+  };
+  const evidence = buildAnalystMetricEvidence(context);
+  const share = evidence.find((entry) => entry.metricId === 'expense_share.current:Stock purchases');
+  assert.ok(share);
+  assert.equal(share.value, '77.8%');
+  assert.equal(share.unit, 'percent');
+  assert.equal(share.denominatorMetricId, 'expenses_paid.current');
+  assert.equal(share.shareOfMetricId, 'expenses_paid.current');
+  const supported = validateAnalystResponseGrounding(answer('Stock purchases were 77.8% of expenses paid.', [
+    figure('expense_share.current:Stock purchases', '77.8%'),
+  ]), context);
+  assert.equal(supported.grounded, true);
+  const inventedShare = validateAnalystResponseGrounding(answer('Stock purchases were 50% of expenses paid.', [
+    figure('expense_share.current:Stock purchases', '77.8%'),
+  ]), context);
+  assert.equal(inventedShare.grounded, false);
+  assert.equal(inventedShare.reasonCode, 'ungrounded_percentage');
+  const wrongFigureValue = validateAnalystResponseGrounding(answer('Stock purchases were 77.8% of expenses paid.', [
+    figure('expense_share.current:Stock purchases', '50%'),
+  ]), context);
+  assert.equal(wrongFigureValue.reasonCode, 'relevant_figure_value_mismatch');
+  const noDenominator = {
+    ...context,
+    coreCashMetrics: { ...context.coreCashMetrics, totalExpensesPaidInPeriod: 'unavailable' },
+  };
+  const missing = validateAnalystResponseGrounding(answer('Stock purchases were 77.8% of expenses paid.', [
+    figure('expense_share.current:Stock purchases', '77.8%'),
+  ]), noDenominator);
+  assert.equal(missing.grounded, false);
+  assert.equal(missing.reasonCode, 'relevant_figure_denominator_missing');
+});
+
+test('rolling-period month protection keeps rejecting invented calendar-month figures', () => {
+  const context = groundingFixture();
+  const rolling = {
+    ...context,
+    resolvedPeriod: { ...context.resolvedPeriod, label: 'Last 30 Days', startDate: '2026-10-26', endDate: '2026-11-24' },
+  };
+  const invented = validateAnalystResponseGrounding(answer('November expenses paid were NGN 900.', [
+    figure('expenses_paid.current', 'NGN 900', '2026-10-26', '2026-11-24'),
+  ]), rolling);
+  assert.equal(invented.grounded, false);
+  assert.equal(invented.reasonCode, 'unsupported_month_label');
+  const ordinary = validateAnalystResponseGrounding(answer('Collections may rise if customers pay on time.', []), context);
+  assert.equal(ordinary.grounded, true);
+});
+test('short explanation follow-ups inherit the previous question topic', () => {
+  const fragments = ['so explain', 'please explain', 'explain please', 'and explain', 'explain', 'So explain?'];
+  for (const fragment of fragments) {
+    assert.equal(classifyAnalystIntent(fragment), 'explanation');
+    const resolved = resolveAnalystQuestion(fragment, [{ role: 'user', text: 'What are my largest expenses?' }]);
+    assert.match(resolved, /recorded expenses and spending/);
+    assert.notEqual(resolved, fragment);
+  }
+  const receivables = resolveAnalystQuestion('so explain', [{ role: 'user', text: 'Show my receivables.' }]);
+  assert.match(receivables, /customers with unpaid invoices/);
+  assert.equal(resolveAnalystQuestion('so explain'), 'so explain');
+});
+
+test('short explanation follow-ups never cross business boundaries', () => {
+  const fragments = ['so explain', 'please explain', 'explain please', 'and explain'];
+  for (const fragment of fragments) {
+    const scoped = sanitizeAnalystUserHistory(
+      [{ role: 'user', text: 'What are my largest expenses?' }], 'biz-two', 'biz-one'
+    );
+    assert.deepEqual(scoped, []);
+    assert.equal(resolveAnalystQuestion(fragment, scoped), fragment);
+  }
+  const sameBusiness = sanitizeAnalystUserHistory(
+    [{ role: 'user', text: 'What are my largest expenses?' }], 'biz-one', 'biz-one'
+  );
+  assert.match(resolveAnalystQuestion('so explain', sameBusiness), /recorded expenses and spending/);
+});
+
+test('existing comparison, recommendation, receivables, payables and cash-movement intents are unchanged', () => {
+  assert.equal(classifyAnalystIntent('Compare this month with last month.'), 'comparison');
+  assert.equal(classifyAnalystIntent('How can I improve this?'), 'recommendations');
+  assert.equal(classifyAnalystIntent('Show my receivables.'), 'receivables');
+  assert.equal(classifyAnalystIntent('What do I owe suppliers?'), 'payables');
+  assert.equal(classifyAnalystIntent('Explain my cash movement.'), 'explanation');
+  assert.equal(classifyAnalystIntent('What are my largest expenses?'), 'expenses');
+});
+
+test('a resolved explanation follow-up keeps expense evidence in the routine brief', async () => {
+  const { pack } = await buildPromptPackFor('so explain', [
+    { role: 'user', text: 'What are my largest expenses?' },
+  ]);
+  assert.ok('categoryTotals' in pack.promptContext);
+  assert.ok(pack.promptMetrics.some((item) => item.metricId.startsWith('expense_share.current:')));
+  assert.ok(pack.promptMetrics.some((item) => item.metricId.startsWith('expense_category.current:')));
+});
+test('grounding accepts natural verb phrasings when amounts exactly match evidence', () => {
+  const context = groundingFixture();
+  assert.equal(isAnalystResponseGrounded(answer('You collected NGN 600 in cash during the period.', [figure('cash_collections.current', 'NGN 600')]), context), true);
+  assert.equal(isAnalystResponseGrounded(answer('You received NGN 600 in cash during the period.', [figure('cash_collections.current', 'NGN 600')]), context), true);
+  assert.equal(isAnalystResponseGrounded(answer('You spent NGN 900 during the period.', [figure('expenses_paid.current', 'NGN 900')]), context), true);
+  assert.equal(isAnalystResponseGrounded(answer('Your spending was NGN 900 during the period.', [figure('expenses_paid.current', 'NGN 900')]), context), true);
+  assert.equal(isAnalystResponseGrounded(answer('Your sales were NGN 1,200 during the period.', [figure('invoice_sales.current', 'NGN 1,200')]), context), true);
+});
+
+test('natural verb phrasings never validate invented amounts', () => {
+  const context = groundingFixture();
+  assert.equal(isAnalystResponseGrounded(answer('You collected NGN 950 in cash during the period.', [figure('cash_collections.current', 'NGN 600')]), context), false);
+  assert.equal(isAnalystResponseGrounded(answer('You spent NGN 950 during the period.', [figure('expenses_paid.current', 'NGN 900')]), context), false);
+  assert.equal(isAnalystResponseGrounded(answer('Your sales were NGN 9,900 during the period.', [figure('invoice_sales.current', 'NGN 1,200')]), context), false);
+  assert.equal(isAnalystResponseGrounded(answer('You spent NGN 600 during the period.', [figure('cash_collections.current', 'NGN 600')]), context), false);
+});
+
+test('money rejections distinguish missing attribution, value mismatch, and missing citation', () => {
+  const context = groundingFixture();
+  const unattributed = validateAnalystResponseGrounding(answer('The total comes to NGN 600.', [figure('cash_collections.current', 'NGN 600')]), context);
+  assert.equal(unattributed.grounded, false);
+  assert.equal(unattributed.reasonCode, 'money_missing_attribution');
+  const mismatch = validateAnalystResponseGrounding(answer('Cash collected was NGN 950.', [figure('cash_collections.current', 'NGN 600')]), context);
+  assert.equal(mismatch.grounded, false);
+  assert.equal(mismatch.reasonCode, 'money_value_mismatch');
+  const uncited = validateAnalystResponseGrounding(answer('Cash collected was NGN 600.', []), context);
+  assert.equal(uncited.grounded, false);
+  assert.equal(uncited.reasonCode, 'money_missing_citation');
+});
+
+test('generic totals stay insufficient while specified total phrasings validate', () => {
+  const context = groundingFixture();
+  assert.equal(isAnalystResponseGrounded(answer('The total comes to NGN 600.', [figure('cash_collections.current', 'NGN 600')]), context), false);
+  assert.equal(isAnalystResponseGrounded(answer('Total collected was NGN 600.', [figure('cash_collections.current', 'NGN 600')]), context), true);
+  assert.equal(isAnalystResponseGrounded(answer('Total spent was NGN 900.', [figure('expenses_paid.current', 'NGN 900')]), context), true);
+  assert.equal(isAnalystResponseGrounded(answer('Overall spending was NGN 900.', [figure('expenses_paid.current', 'NGN 900')]), context), true);
+  assert.equal(isAnalystResponseGrounded(answer('Total sales were NGN 1,200.', [figure('invoice_sales.current', 'NGN 1,200')]), context), true);
+  assert.equal(isAnalystResponseGrounded(answer('Total collected was NGN 900.', [figure('expenses_paid.current', 'NGN 900')]), context), false);
+});
+
+test('signed money amounts keep their sign through parsing and comparison', () => {
+  const context = groundingFixture();
+  const naira = String.fromCharCode(0x20a6);
+  const unicodeMinus = String.fromCharCode(0x2212);
+  assert.equal(isAnalystResponseGrounded(answer('Net cash movement was -NGN 300.', [figure('cash_movement.current', '-' + naira + '300')]), context), true);
+  assert.equal(isAnalystResponseGrounded(answer('Net cash movement was (NGN 300).', [figure('cash_movement.current', '-NGN300')]), context), true);
+  assert.equal(isAnalystResponseGrounded(answer('Net cash movement was ' + unicodeMinus + 'NGN 300.', [figure('cash_movement.current', '-NGN300')]), context), true);
+  assert.equal(isAnalystResponseGrounded(answer('Net cash movement was -' + naira + '300.', [figure('cash_movement.current', '-NGN300')]), context), true);
+  assert.equal(isAnalystResponseGrounded(answer('Expenses paid were NGN 900.', [figure('expenses_paid.current', 'NGN 900')]), context), true);
+  assert.equal(isAnalystResponseGrounded(answer('Expenses paid were -NGN 900.', [figure('expenses_paid.current', 'NGN 900')]), context), false);
+  assert.equal(isAnalystResponseGrounded(answer('Net cash movement was (NGN 300.', [figure('cash_movement.current', '-NGN300')]), context), false);
+  const zeroContext = { ...groundingFixture(), coreCashMetrics: { ...groundingFixture().coreCashMetrics, totalIncomeReceivedInPeriod: 'NGN0' } };
+  assert.equal(isAnalystResponseGrounded(answer('Cash collected was NGN 0.', [figure('cash_collections.current', 'NGN0')]), zeroContext), true);
+});
+
+test('grounding validates every cited figure past the eight-item display cap', () => {
+  const context = groundingFixture();
+  const tenValidFigures = [
+    figure('cash_collections.current', 'NGN 600'),
+    figure('invoice_sales.current', 'NGN 1,200'),
+    figure('expenses_paid.current', 'NGN 900'),
+    figure('opening_cash.current', 'NGN 1,000'),
+    figure('closing_cash.current', 'NGN 700'),
+    figure('cash_movement.current', '-NGN300'),
+    figure('cash_movement.shortfall', 'NGN 300'),
+    figure('expense_category.current:Stock purchases', 'NGN 700'),
+    figure('cash_collections.change', '+NGN 100'),
+    figure('invoice_sales.change', '+NGN 200'),
+  ];
+  const prose = 'Here is the full breakdown for the period.';
+  assert.equal(validateAnalystResponseGrounding(answer(prose, tenValidFigures), context).grounded, true);
+  const invalidTenth = [...tenValidFigures.slice(0, 9), figure('invoice_sales.change', 'NGN 999')];
+  const rejected = validateAnalystResponseGrounding(answer(prose, invalidTenth), context);
+  assert.equal(rejected.grounded, false);
+  assert.equal(rejected.reasonCode, 'relevant_figure_value_mismatch');
+});
+
+test('sentence-boundary truncation never splits a monetary claim', () => {
+  assert.equal(truncateAnalystProseToSentence('Cash collected was NGN 600.', 900), 'Cash collected was NGN 600.');
+  assert.equal(truncateAnalystProseToSentence('  padded  ', 900), 'padded');
+  assert.equal(truncateAnalystProseToSentence(undefined, 900), '');
+  // A naive slice(0, 900) would end mid-amount inside NGN 600.
+  const head = 'First part ends. ';
+  const padLength = 900 - head.length - 1 - 'Cash collected was NGN 60'.length;
+  const text = head + 'p'.repeat(padLength) + ' Cash collected was NGN 600. Trailing sentence here.';
+  assert.equal(text.slice(0, 900).endsWith('NGN 60'), true);
+  assert.equal(truncateAnalystProseToSentence(text, 900), 'First part ends.');
+  // Decimals never count as sentence boundaries; the fallback keeps words whole.
+  assert.equal(truncateAnalystProseToSentence('Value is 77.8% today ' + 'z'.repeat(900), 100), 'Value is 77.8% today');
+  // A single over-long token still respects the size limit.
+  assert.equal(truncateAnalystProseToSentence('z'.repeat(1000), 100), 'z'.repeat(100));
 });

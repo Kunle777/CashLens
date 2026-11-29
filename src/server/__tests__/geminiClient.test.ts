@@ -786,3 +786,51 @@ test('comparison questions route to at least the intermediate tier while lookups
   });
   assert.equal(advancedCompare.tier, 'advanced');
 });
+
+test('grounding rejections carry an independent per-attempt reason code', async () => {
+  const events: Array<{ model: string; outcome: string; failureReasonCode?: string; groundingReasonCode?: string }> = [];
+  await assert.rejects(
+    () => executeGeminiWithFallback(
+      async (model) => {
+        if (model === 'gemini-3.1-flash-lite') {
+          throw new GeminiStructuredResponseError('grounding_validation_failed', {
+            modelVersion: 'gemini-3.1-flash-lite', candidateCount: 1, responseTokenCount: 120,
+          }, 'ungrounded_percentage');
+        }
+        throw new Error('503 UNAVAILABLE: model overloaded');
+      },
+      { ...getGeminiConfig({}), defaultModel: 'gemini-3.1-flash-lite', fallbackModel: 'gemini-3.5-flash', maxRetries: 0 },
+      {
+        maxRetries: 0, operation: 'analyst', retryTimeouts: false,
+        logger: { info: () => {}, warn: () => {}, error: () => {} },
+        onAttemptDiagnostic: (event) => {
+          events.push(event);
+        },
+      }
+    ),
+    (error) => error instanceof GeminiExecutionError
+  );
+  assert.equal(events.length, 2);
+  assert.equal(events[0].failureReasonCode, 'grounding_validation_failed');
+  assert.equal(events[0].groundingReasonCode, 'ungrounded_percentage');
+  assert.equal(events[1].model, 'gemini-3.5-flash');
+  assert.equal(events[1].groundingReasonCode, undefined);
+});
+
+test('Analyst parser keeps the full figure list for validation and truncates prose at sentence boundaries', () => {
+  const figures = Array.from({ length: 12 }, (_, index) => ({
+    metricId: 'cash_collections.current', label: `figure ${index}`, value: 'NGN 600',
+    basis: 'test', periodStartDate: '2026-11-01', periodEndDate: '2026-11-24',
+  }));
+  const head = 'First part ends. ';
+  const padLength = 900 - head.length - 1 - 'Cash collected was NGN 60'.length;
+  const directAnswer = head + 'p'.repeat(padLength) + ' Cash collected was NGN 600. Trailing sentence here.';
+  const parsed = parseAnalystStructuredResponse({
+    text: JSON.stringify({ directAnswer, relevantFigures: figures }),
+    candidates: [{ finishReason: 'STOP' }],
+    usageMetadata: { promptTokenCount: 15, candidatesTokenCount: 8 },
+    modelVersion: 'test-model-1',
+  });
+  assert.equal(parsed.answer.relevantFigures.length, 12);
+  assert.equal(parsed.answer.directAnswer, 'First part ends.');
+});

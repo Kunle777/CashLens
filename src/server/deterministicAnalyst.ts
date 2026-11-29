@@ -28,6 +28,7 @@ const ACTIVE_TOPIC_INTENTS = new Set<AnalystConversationIntent>([
 export function classifyAnalystIntent(question: string): AnalystConversationIntent {
   const q = question.trim().toLowerCase();
   if (/^(?:okay|ok|thanks|thank you|thanks a lot|okay,? thank you|got it,? thanks)[.! ]*$/i.test(q)) return 'conversational_acknowledgement';
+  if (/^(?:(?:so|and|please)\s+)?explain(?:\s+please)?[?.!]*$|^(?:can you|could you)\s+explain[?.!]*$/i.test(q)) return 'explanation';
   if (/\b(i don't understand|i do not understand|don't understand|explain (?:again|that|my|our|the|this|these|those)|simpler|in simple terms|what do you mean)\b/i.test(q)) return 'explanation';
   if (/\bwhat should i (?:do|check|prioritise|prioritize|try|improve|focus on|work on)(?: first)?\b|\b(how can i|how do i|what can i do|ways to|help me)\b.*\b(improve|fix|address|increase|reduce|manage|better)\b|\b(improve|fix|address)\b.*\b(this|that|it|cash|spending|collections?)\b/i.test(q)) return 'recommendations';
   if (/\bcompar\w+|\bvs\.?\b|\bversus\b|\bdifference between\b|\btrends?\b|\bover time\b/i.test(q)) return 'comparison';

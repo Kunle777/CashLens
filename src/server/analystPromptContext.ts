@@ -12,6 +12,7 @@ export interface PromptMetric {
   periodEndDate: string;
   denominatorMetricId?: string;
   deltaMetricId?: string;
+  shareOfMetricId?: string;
 }
 
 export interface PromptFocus {
@@ -276,6 +277,7 @@ export function buildAnalystPromptPack(input: {
     periodEndDate: metric.periodEndDate,
     ...(metric.denominatorMetricId ? { denominatorMetricId: metric.denominatorMetricId } : {}),
     ...(metric.deltaMetricId ? { deltaMetricId: metric.deltaMetricId } : {}),
+    ...(metric.shareOfMetricId ? { shareOfMetricId: metric.shareOfMetricId } : {}),
   }));
 
   if (notes.length > 0) {

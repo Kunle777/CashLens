@@ -27,7 +27,7 @@ import {
   type WorkspaceSnapshotInput,
 } from './financialContextService.ts';
 import { buildDeterministicAnalystAnswer, classifyAnalystIntent, formatDeterministicAnalystAnswer, isAmbiguousAnalystFollowUp, resolveAnalystQuestion } from './deterministicAnalyst.ts';
-import { buildAnalystMetricEvidence, isAnalystResponseGrounded as isStructuredAnalystResponseGrounded, normalizeGroundedAnalystEvidence, normalizeGroundedAnalystFigures } from './analystGrounding.ts';
+import { buildAnalystMetricEvidence, isAnalystResponseGrounded as isStructuredAnalystResponseGrounded, normalizeGroundedAnalystEvidence, normalizeGroundedAnalystFigures, truncateAnalystProseToSentence, validateAnalystResponseGrounding as validateStructuredAnalystResponseGrounding } from './analystGrounding.ts';
 import { routeAnalystModel } from './analystModelRouter.ts';
 import { buildAnalystPromptPack } from './analystPromptContext.ts';
 export { isAnalystResponseGrounded } from './analystGrounding.ts';
@@ -567,11 +567,14 @@ export function createApiApp(): express.Express {
         conversationHistoryContext,
         `Selected financial window: ${String(resolvedPeriodForPrompt.label || '')} (${String(resolvedPeriodForPrompt.startDate || '')} to ${String(resolvedPeriodForPrompt.endDate || '')}). Describe this exact window; do not call a rolling 30-day window “November-only”.`,
         'For every financial figure in the prose, include a matching relevantFigures item with the exact metricId, amount, and period dates from APPROVED FINANCIAL METRICS. Never reuse an amount under another metric. For percentages, use only a metric whose denominatorMetricId is supplied.',
+        'Cite every percentage exactly as listed in APPROVED FINANCIAL METRICS (for example an expense_share value); never round, recompute, estimate, or invent a percentage, and never describe a share of a different total.',
+        'Reproduce every monetary amount exactly as supplied in APPROVED FINANCIAL METRICS or authorized evidence. Do not round, abbreviate, estimate, or invent amounts; keep the exact digits, currency symbol, and sign.',
         'Put verified ledger claims only in directAnswer, relevantFigures, explanation, evidenceTransactions and missingInfoOrAssumptions. Put hypothetical numbers only in illustrativeAssumptions with explicit hypothetical wording in the same sentence. Put suggested actions and example amounts only in practicalNextConsideration labelled as suggested, illustrative or conditional.',
         'You may discuss excluded or voided transactions only when they appear in excludedTransactionsInPeriod, citing the exact supplied amount with explicit exclusion wording (for example "excluded"); never include excluded amounts in recorded totals.',
         'Metrics marked kind "snapshot" are point-in-time balances as of referenceToday; never compare snapshots across periods or describe them as period totals.',
         'coverageNotes discloses any sampled or omitted evidence; stated totals always cover all records in scope.',
         'Do not state a cause from a large amount alone. Only describe causal contribution when explicitly supported by period comparison evidence. If the records establish amounts but not a cause, say the cause is not established.',
+        'Never assert calendar-month figures (for example "in June alone") for a rolling window; describe only the exact selected window dates. Never invent a causal explanation of who caused a change or why beyond what period comparison evidence establishes.',
         'For recommendations, suggest practical next steps supported by current records and never promise improvement. For requests to explain again, use simpler everyday language and re-check all figures against the current context.',
         'Do not claim that the business records are complete just because processing succeeded. State only tracked data-quality findings and explain that completeness against real-world activity cannot be verified from the ledger alone.',
         'Distinguish invoice sales from money collected, unpaid invoices from money received, supplier bills from expenses already paid, and cash movement from profit. Do not state a cause or recommendation unless the supplied records support it; describe observed changes and qualify what cannot be confirmed.',
@@ -648,7 +651,7 @@ export function createApiApp(): express.Express {
                   },
                   relevantFigures: {
                     type: Type.ARRAY,
-                    description: 'Exact deterministic figures from the context supporting the answer.',
+                    description: 'Exact deterministic figures from APPROVED FINANCIAL METRICS supporting the answer. For a percentage, use only a metric whose denominatorMetricId is supplied (a change_percent or expense_share metric), copying metricId, value, and period dates exactly.',
                     items: {
                       type: Type.OBJECT,
                       properties: {
@@ -719,8 +722,9 @@ export function createApiApp(): express.Express {
           }).then((response) => {
             const parsed = parseAnalystStructuredResponse(response);
             attemptMetadata.set(parsed.providerMetadata);
-            if (!isStructuredAnalystResponseGrounded(parsed.answer, scopedContext)) {
-              throw new GeminiStructuredResponseError('grounding_validation_failed', parsed.providerMetadata);
+            const groundingVerdict = validateStructuredAnalystResponseGrounding(parsed.answer, scopedContext);
+            if (!groundingVerdict.grounded) {
+              throw new GeminiStructuredResponseError('grounding_validation_failed', parsed.providerMetadata, groundingVerdict.reasonCode ?? undefined);
             }
             return parsed.answer;
           });
@@ -746,23 +750,25 @@ export function createApiApp(): express.Express {
 
       const boundedStructured: AnalystStructuredAnswer = {
         ...structured,
-        directAnswer: structured.directAnswer.slice(0, 900),
-        explanation: structured.explanation.slice(0, 1800),
-        missingInfoOrAssumptions: structured.missingInfoOrAssumptions.slice(0, 1000),
-        practicalNextConsideration: structured.practicalNextConsideration.slice(0, 500),
-        illustrativeAssumptions: (structured.illustrativeAssumptions || '').slice(0, 1000),
+        directAnswer: truncateAnalystProseToSentence(structured.directAnswer, 900),
+        explanation: truncateAnalystProseToSentence(structured.explanation, 1800),
+        missingInfoOrAssumptions: truncateAnalystProseToSentence(structured.missingInfoOrAssumptions, 1000),
+        practicalNextConsideration: truncateAnalystProseToSentence(structured.practicalNextConsideration, 500),
+        illustrativeAssumptions: truncateAnalystProseToSentence(structured.illustrativeAssumptions || '', 1000),
         relevantFigures: normalizeGroundedAnalystFigures(structured.relevantFigures.slice(0, 8), scopedContext),
         evidenceTransactions: verifiedEvidence.slice(0, 10).map((item) => ({
           date: item.date.slice(0, 40), counterparty: item.counterparty.slice(0, 120),
           amount: item.amount.slice(0, 100), referenceOrNote: item.referenceOrNote.slice(0, 250),
         })),
       };
-      if (!isStructuredAnalystResponseGrounded(boundedStructured, scopedContext)) {
+      const boundedGroundingVerdict = validateStructuredAnalystResponseGrounding(boundedStructured, scopedContext);
+      if (!boundedGroundingVerdict.grounded) {
         console.info('[Analyst] Deterministic response: model claims did not pass ledger grounding', JSON.stringify({
           ledgerDurationMs,
           contextDurationMs,
           modelDurationMs,
           promptBytes,
+          groundingReasonCode: boundedGroundingVerdict.reasonCode,
         }));
         deterministicResponse();
         return;
