@@ -6,6 +6,7 @@ import {
   executeGeminiWithFallback,
   ANALYST_MODEL,
   executeGeminiOnce,
+  getAnalystThinkingLevel,
   GeminiExecutionError,
   GeminiStructuredResponseError,
   getGeminiClient,
@@ -28,10 +29,24 @@ import {
   type WorkspaceSnapshotInput,
 } from './financialContextService.ts';
 import { AI_ANALYST_UNAVAILABLE_NOTICE, buildDeterministicAnalystAnswer, classifyAnalystIntent, formatDeterministicAnalystAnswer, formatUnavailableAnalystAnswer, isAmbiguousAnalystFollowUp, resolveAnalystQuestion } from './deterministicAnalyst.ts';
-import { buildAnalystMetricEvidence, isAnalystResponseGrounded as isStructuredAnalystResponseGrounded, normalizeGroundedAnalystEvidence, normalizeGroundedAnalystFigures, truncateAnalystProseToSentence, validateAnalystResponseGrounding as validateStructuredAnalystResponseGrounding } from './analystGrounding.ts';
-import { classifyAnalystTier } from './analystModelRouter.ts';
+import { buildAnalystMetricEvidence, filterUngroundedAnalystClaims, isAnalystResponseGrounded as isStructuredAnalystResponseGrounded, normalizeGroundedAnalystEvidence, normalizeGroundedAnalystFigures, truncateAnalystProseToSentence, validateAnalystResponseGrounding as validateStructuredAnalystResponseGrounding } from './analystGrounding.ts';
+import { classifyAnalystTier, resolveAnalystAttemptTimeoutMs } from './analystModelRouter.ts';
 import { buildAnalystPromptPack } from './analystPromptContext.ts';
 export { isAnalystResponseGrounded } from './analystGrounding.ts';
+
+/**
+ * Causal-language guardrails for the Analyst system prompt. Rejected responses
+ * show the model links verified figures to invented events ("due to an early
+ * festive season inventory buildup"); these lines require observation wording
+ * and explicit uncertainty instead. The grounding validator is unchanged.
+ */
+export const ANALYST_CAUSAL_GUARDRAILS: string[] = [
+  'Never link a recorded figure to an event or reason using because, due to, caused by, driven by, or as a result of unless period comparison evidence establishes that link. State each verified figure as an observation instead, then say the records do not establish why.',
+  'When the owner asks why and the records show amounts but no cause, say plainly that the cause is not established and give only the verified figures. Never invent seasonal events, business decisions, or customer behavior to fill the gap.',
+  'Keep observed facts and possible explanations in separate sentences. Mark any explanation the records do not establish with explicit uncertainty in the same sentence.',
+  'Structure explanations in three layers: first the verified financial observations with exact figures, then only relationships the records directly establish, then possible explanations clearly marked as not established by the records.',
+  'Never present an inferred business event, customer action, seasonal factor, or management decision as established fact. When the cause is unknown, say so explicitly instead of choosing the most plausible story.',
+];
 import {
   buildExtractionPromptContext,
   normalizeAndValidateExtractedEntry,
@@ -292,6 +307,7 @@ export function createApiApp(): express.Express {
       configuredModel: cfg.defaultModel,
       fallbackModel: cfg.fallbackModel,
       apiKeyConfigured: isGeminiApiKeyConfigured(),
+      buildSha: process.env.VERCEL_GIT_COMMIT_SHA || process.env.GITHUB_SHA || 'unknown',
     });
   });
 
@@ -523,6 +539,7 @@ export function createApiApp(): express.Express {
       // it can plausibly finish. A timeout or failure serves the deterministic summary.
       const geminiDeadlineAtMs = responseDeadlineAtMs - 1_500;
       const analystAttemptTimeoutMs = getGeminiConfig().attemptTimeoutMs;
+      const analystThinkingLevel = getAnalystThinkingLevel(ANALYST_MODEL);
       if (geminiDeadlineAtMs - Date.now() <= analystAttemptTimeoutMs + 500) {
         console.info('[Analyst] Deterministic response: insufficient AI budget', JSON.stringify({
           ledgerDurationMs,
@@ -576,6 +593,7 @@ export function createApiApp(): express.Express {
         'coverageNotes discloses any sampled or omitted evidence; stated totals always cover all records in scope.',
         'Do not state a cause from a large amount alone. Only describe causal contribution when explicitly supported by period comparison evidence. If the records establish amounts but not a cause, say the cause is not established.',
         'Never assert calendar-month figures (for example "in June alone") for a rolling window; describe only the exact selected window dates. Never invent a causal explanation of who caused a change or why beyond what period comparison evidence establishes.',
+        ...ANALYST_CAUSAL_GUARDRAILS,
         'For recommendations, suggest practical next steps supported by current records and never promise improvement. For requests to explain again, use simpler everyday language and re-check all figures against the current context.',
         'Do not claim that the business records are complete just because processing succeeded. State only tracked data-quality findings and explain that completeness against real-world activity cannot be verified from the ledger alone.',
         'Distinguish invoice sales from money collected, unpaid invoices from money received, supplier bills from expenses already paid, and cash movement from profit. Do not state a cause or recommendation unless the supplied records support it; describe observed changes and qualify what cannot be confirmed.',
@@ -635,8 +653,8 @@ export function createApiApp(): express.Express {
               systemInstruction,
               responseMimeType: 'application/json',
               maxOutputTokens: analystMaxOutputTokens,
-              ...(supportsThinkingLevel(modelName)
-                ? { thinkingConfig: { thinkingLevel: ThinkingLevel.LOW } }
+              ...(analystThinkingLevel
+                ? { thinkingConfig: { thinkingLevel: analystThinkingLevel } }
                 : {}),
               responseSchema: {
                 type: Type.OBJECT,
@@ -718,18 +736,25 @@ export function createApiApp(): express.Express {
           }).then((response) => {
             const parsed = parseAnalystStructuredResponse(response);
             attemptMetadata.set(parsed.providerMetadata);
-            const groundingVerdict = validateStructuredAnalystResponseGrounding(parsed.answer, scopedContext);
-            if (!groundingVerdict.grounded) {
-              throw new GeminiStructuredResponseError('grounding_validation_failed', parsed.providerMetadata, groundingVerdict.reasonCode ?? undefined);
+            const filtered = filterUngroundedAnalystClaims(parsed.answer, scopedContext);
+            if (!filtered.answer) {
+              throw new GeminiStructuredResponseError('grounding_validation_failed', parsed.providerMetadata, filtered.reasonCode ?? undefined);
             }
-            return parsed.answer;
+            if (filtered.removedClaims > 0) {
+              console.info('[Analyst] Grounding filter removed unsupported claims', JSON.stringify({
+                removedClaims: filtered.removedClaims,
+                removedReasonCodes: filtered.removedReasonCodes,
+              }));
+            }
+            return filtered.answer;
           });
         },
         ANALYST_MODEL,
         {
           operation: 'analyst',
           deadlineAtMs: geminiDeadlineAtMs,
-          attemptTimeoutMs: analystAttemptTimeoutMs,
+          attemptTimeoutMs: resolveAnalystAttemptTimeoutMs(tierClassification.tier, analystAttemptTimeoutMs, geminiDeadlineAtMs - Date.now()),
+          thinkingLevelLabel: analystThinkingLevel ?? 'off',
           // Exactly one provider attempt: no retries and no fallback model.
           onAttemptDiagnostic: (event) => console.info('[Analyst] Model attempt', JSON.stringify({
             ...event,

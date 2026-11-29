@@ -10,6 +10,7 @@ import {
   GeminiStructuredResponseError,
   executeGeminiWithFallback,
   executeGeminiOnce,
+  getAnalystThinkingLevel,
   GeminiRequestTimeoutError,
   executeWithRetry,
   GeminiExecutionError,
@@ -25,7 +26,7 @@ import {
   createAttemptMetadataHolder,
   resolveAttemptDiagnosticMetadata,
 } from '../geminiClient';
-import { classifyAnalystTier } from '../analystModelRouter.ts';
+import { ANALYST_ADVANCED_ATTEMPT_TIMEOUT_MS, classifyAnalystTier, resolveAnalystAttemptTimeoutMs } from '../analystModelRouter.ts';
 
 test('chat message config preserves system instruction and uses SDK JSON schema output config', () => {
   const controller = new AbortController();
@@ -632,6 +633,8 @@ test('single-attempt execution never retries or falls back on 429, 503 or timeou
     new Error('429 RESOURCE_EXHAUSTED: Quota exceeded for free_tier_requests'),
     new Error('503 UNAVAILABLE: model overloaded'),
     new GeminiRequestTimeoutError('attempt timed out'),
+    new GeminiStructuredResponseError('incomplete_response'),
+    new Error('401 UNAUTHENTICATED: API key not valid'),
   ];
   for (const failure of failures) {
     const calls: string[] = [];
@@ -832,4 +835,43 @@ test('Analyst parser keeps the full figure list for validation and truncates pro
   });
   assert.equal(parsed.answer.relevantFigures.length, 12);
   assert.equal(parsed.answer.directAnswer, 'First part ends.');
+});
+
+test('advanced Analyst attempts receive a 15s timeout capped by the execution budget', () => {
+  assert.equal(ANALYST_ADVANCED_ATTEMPT_TIMEOUT_MS, 15000);
+  assert.equal(resolveAnalystAttemptTimeoutMs('advanced', 9500, 23000), 15000);
+  assert.equal(resolveAnalystAttemptTimeoutMs('advanced', 9500, 8000), 7500);
+  assert.equal(resolveAnalystAttemptTimeoutMs('routine', 9500, 23000), 9500);
+  assert.equal(resolveAnalystAttemptTimeoutMs('intermediate', 9500, 23000), 9500);
+  assert.equal(resolveAnalystAttemptTimeoutMs('routine', 9500, 8000), 7500);
+  for (const tier of ['routine', 'intermediate', 'advanced'] as const) {
+    for (const remaining of [23000, 12000, 8000, 1000]) {
+      const capped = resolveAnalystAttemptTimeoutMs(tier, 9500, remaining);
+      assert.ok(capped <= Math.max(1, remaining - 500));
+    }
+  }
+});
+
+test('Analyst thinking uses the supported MINIMAL level unless disabled', () => {
+  assert.equal(getAnalystThinkingLevel('gemini-3.1-flash-lite', {}), 'MINIMAL');
+  assert.equal(getAnalystThinkingLevel('gemini-3.1-flash-lite', { GEMINI_THINKING_DISABLED_MODELS: 'gemini-3.1-flash-lite' }), null);
+  assert.equal(getAnalystThinkingLevel('gemini-2.0-flash', {}), null);
+});
+
+test('attempt diagnostics honor an explicit thinking-level label', async () => {
+  const events: Array<{ thinkingLevel: string; outcome: string }> = [];
+  await executeWithRetry(async () => 'ok', {
+    maxRetries: 0, modelName: 'gemini-3.1-flash-lite', thinkingLevelLabel: 'MINIMAL',
+    logger: { info: () => {}, warn: () => {}, error: () => {} },
+    onAttemptDiagnostic: (event) => { events.push(event); },
+  });
+  await assert.rejects(
+    () => executeWithRetry(async () => { throw new Error('503 UNAVAILABLE: x'); }, {
+      maxRetries: 0, modelName: 'gemini-3.1-flash-lite', thinkingLevelLabel: 'MINIMAL',
+      logger: { info: () => {}, warn: () => {}, error: () => {} },
+      onAttemptDiagnostic: (event) => { events.push(event); },
+    }),
+    () => true
+  );
+  assert.deepEqual(events.map((entry) => [entry.outcome, entry.thinkingLevel]), [['success', 'MINIMAL'], ['failure', 'MINIMAL']]);
 });

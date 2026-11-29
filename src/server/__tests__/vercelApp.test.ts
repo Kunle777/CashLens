@@ -3,8 +3,8 @@ import fs from 'node:fs';
 import http from 'node:http';
 import path from 'node:path';
 import test from 'node:test';
-import { createApiApp, formatAnalystConversationContext, isAnalystResponseGrounded, sanitizeAnalystUserHistory } from '../app.ts';
-import { buildAnalystMetricEvidence, normalizeGroundedAnalystEvidence, truncateAnalystProseToSentence, validateAnalystResponseGrounding } from '../analystGrounding.ts';
+import { ANALYST_CAUSAL_GUARDRAILS, createApiApp, formatAnalystConversationContext, isAnalystResponseGrounded, sanitizeAnalystUserHistory } from '../app.ts';
+import { buildAnalystMetricEvidence, filterUngroundedAnalystClaims, normalizeGroundedAnalystEvidence, truncateAnalystProseToSentence, validateAnalystResponseGrounding } from '../analystGrounding.ts';
 import { buildAnalystPromptPack, measurePromptPackBytes, resolvePromptFocus } from '../analystPromptContext.ts';
 import { buildQuestionFinancialContext, retrieveScopedBusinessLedger } from '../financialContextService.ts';
 import { classifyAnalystTier } from '../analystModelRouter.ts';
@@ -43,11 +43,13 @@ test('Vercel serverless Express app serves /api/health JSON without HTML or wild
       service: string;
       configuredModel: string;
       fallbackModel: string;
+      buildSha: string;
     };
     assert.equal(body.status, 'ok');
     assert.equal(body.service, 'cashlens-ai');
     assert.ok(body.configuredModel.startsWith('gemini-'));
     assert.ok(body.fallbackModel.startsWith('gemini-'));
+    assert.match(body.buildSha, /^(unknown|[0-9a-f]{7,40})$/);
   });
 });
 
@@ -785,4 +787,130 @@ test('Analyst deterministic fallback tells the user AI analysis is temporarily u
     if (previousKey === undefined) delete process.env.GEMINI_API_KEY;
     else process.env.GEMINI_API_KEY = previousKey;
   }
+});
+
+test('causal guardrails ban invented explanations and require observation wording', () => {
+  const text = ANALYST_CAUSAL_GUARDRAILS.join(' ');
+  assert.ok(ANALYST_CAUSAL_GUARDRAILS.length >= 3);
+  assert.match(text, /because/);
+  assert.match(text, /due to/);
+  assert.match(text, /caused by/);
+  assert.match(text, /observation/);
+  assert.match(text, /do not establish/);
+  assert.match(text, /uncertainty/);
+  assert.match(text, /three layers/);
+  assert.match(text, /established fact/);
+  for (const line of ANALYST_CAUSAL_GUARDRAILS) assert.ok(line.length > 0);
+});
+
+test('claim filter retains valid statements while dropping one unsupported causal sentence', () => {
+  const context = groundingFixture();
+  const bad = answer('Cash collected was NGN 600.', [figure('cash_collections.current', 'NGN 600')], 'Collections held steady this period because a named customer delayed payment.');
+  assert.equal(validateAnalystResponseGrounding(bad, context).grounded, false);
+  assert.equal(validateAnalystResponseGrounding(bad, context).reasonCode, 'unsupported_causal_claim');
+  const filtered = filterUngroundedAnalystClaims(bad, context);
+  if (!filtered.answer) assert.fail('expected surviving answer');
+  assert.equal(filtered.removedClaims, 1);
+  assert.deepEqual(filtered.removedReasonCodes, ['unsupported_causal_claim']);
+  assert.equal(filtered.reasonCode, null);
+  assert.equal(filtered.answer.directAnswer, 'Cash collected was NGN 600.');
+  assert.doesNotMatch(filtered.answer.explanation, /delayed payment/);
+  assert.equal(validateAnalystResponseGrounding(filtered.answer, context).grounded, true);
+});
+
+test('claim filter drops an unsupported figure while keeping valid claims', () => {
+  const context = groundingFixture();
+  const bad = answer('Cash collected was NGN 600.', [figure('cash_collections.current', 'NGN 600'), figure('expenses_paid.current', 'NGN 111')]);
+  assert.equal(validateAnalystResponseGrounding(bad, context).reasonCode, 'relevant_figure_value_mismatch');
+  const filtered = filterUngroundedAnalystClaims(bad, context);
+  if (!filtered.answer) assert.fail('expected surviving answer');
+  assert.equal(filtered.removedClaims, 1);
+  assert.deepEqual(filtered.removedReasonCodes, ['relevant_figure_value_mismatch']);
+  assert.equal(filtered.answer.relevantFigures.length, 1);
+  assert.equal(filtered.answer.relevantFigures[0].metricId, 'cash_collections.current');
+  assert.equal(validateAnalystResponseGrounding(filtered.answer, context).grounded, true);
+});
+
+test('claim filter returns null when no claims are safely retainable', () => {
+  const context = groundingFixture();
+  const bad = answer('Stock purchases caused the cash position to fall.', []);
+  const filtered = filterUngroundedAnalystClaims(bad, context);
+  assert.equal(filtered.answer, null);
+  assert.equal(filtered.reasonCode, 'unsupported_causal_claim');
+  assert.equal(filtered.removedClaims, 1);
+});
+
+test('claim filter drops an uncited money sentence while keeping cited claims', () => {
+  const context = groundingFixture();
+  const bad = answer('Cash collected was NGN 600. Expenses paid were NGN 900.', [figure('cash_collections.current', 'NGN 600')]);
+  assert.equal(validateAnalystResponseGrounding(bad, context).reasonCode, 'money_missing_citation');
+  const filtered = filterUngroundedAnalystClaims(bad, context);
+  if (!filtered.answer) assert.fail('expected surviving answer');
+  assert.deepEqual(filtered.removedReasonCodes, ['money_missing_citation']);
+  assert.equal(filtered.answer.directAnswer, 'Cash collected was NGN 600.');
+  assert.doesNotMatch(filtered.answer.directAnswer, /Expenses paid/);
+  assert.equal(validateAnalystResponseGrounding(filtered.answer, context).grounded, true);
+});
+
+test('claim filter preserves evidence and never weakens strict validation', () => {
+  const context = groundingFixture();
+  const tx = { date: '2026-11-06', counterparty: 'Test', amount: 'NGN 100', referenceOrNote: 'X' };
+  const bad = { ...answer('Cash collected was NGN 600.', [figure('cash_collections.current', 'NGN 600')], 'Collections held steady because suppliers raised prices.'), evidenceTransactions: [tx] };
+  assert.equal(validateAnalystResponseGrounding(bad, context).grounded, false);
+  const filtered = filterUngroundedAnalystClaims(bad, context);
+  if (!filtered.answer) assert.fail('expected surviving answer');
+  assert.deepEqual(filtered.answer.evidenceTransactions, [tx]);
+  assert.equal(filtered.answer.relevantFigures.length, 1);
+  assert.equal(validateAnalystResponseGrounding(filtered.answer, context).grounded, true);
+  assert.equal(validateAnalystResponseGrounding(bad, context).reasonCode, 'unsupported_causal_claim');
+});
+
+test('claim filter removes multiple unsupported sentences across passes', () => {
+  const context = groundingFixture();
+  const bad = answer('Cash collected was NGN 600.', [figure('cash_collections.current', 'NGN 600')], 'Expenses rose because suppliers raised prices. Sales fell because customers delayed payment.');
+  const filtered = filterUngroundedAnalystClaims(bad, context);
+  if (!filtered.answer) assert.fail('expected surviving answer');
+  assert.equal(filtered.removedClaims, 2);
+  assert.deepEqual(filtered.removedReasonCodes, ['unsupported_causal_claim', 'unsupported_causal_claim']);
+  assert.equal(filtered.answer.explanation, '');
+  assert.equal(validateAnalystResponseGrounding(filtered.answer, context).grounded, true);
+});
+
+test('production Analyst entry point makes exactly one provider attempt and never falls back', async () => {
+  const previousKey = process.env.GEMINI_API_KEY;
+  process.env.GEMINI_API_KEY = 'invalid-key-for-single-attempt-test';
+  const infos: string[] = [];
+  const warns: string[] = [];
+  const originalInfo = console.info;
+  const originalWarn = console.warn;
+  const originalError = console.error;
+  console.info = ((...args: unknown[]) => { infos.push(args.map(String).join(' ')); }) as typeof console.info;
+  console.warn = ((...args: unknown[]) => { warns.push(args.map(String).join(' ')); }) as typeof console.warn;
+  console.error = ((...args: unknown[]) => { warns.push(args.map(String).join(' ')); }) as typeof console.error;
+  try {
+    await withTestServer(async (baseUrl) => {
+      const response = await fetch(baseUrl + '/api/ai/analyst', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ businessId: 'demo-zaria-wholesale', selectedPeriod: '30d', question: 'How much cash did I collect?' }),
+      });
+      assert.equal(response.status, 200);
+      const body = await response.json() as { analysisSource: string; answer: string };
+      assert.equal(body.analysisSource, 'deterministic');
+      assert.match(body.answer, /temporarily unavailable/);
+    });
+  } finally {
+    console.info = originalInfo;
+    console.warn = originalWarn;
+    console.error = originalError;
+    if (previousKey === undefined) delete process.env.GEMINI_API_KEY;
+    else process.env.GEMINI_API_KEY = previousKey;
+  }
+  const attempts = infos.filter((line) => line.includes('[Analyst] Model attempt'));
+  assert.equal(attempts.length, 1);
+  assert.match(attempts[0], /gemini-3\.1-flash-lite/);
+  const everything = [...infos, ...warns].join('\n');
+  assert.equal(everything.includes('Fallback activated'), false);
+  assert.equal(everything.includes('gemini-3.5'), false);
+  assert.equal(everything.includes('gemini-3.8'), false);
 });

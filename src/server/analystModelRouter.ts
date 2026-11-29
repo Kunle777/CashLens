@@ -59,3 +59,23 @@ export function classifyAnalystTier(input: {
   }
   return { tier: 'routine', reason: 'routine_lookup' };
 }
+
+/** Advanced Analyst attempts may run longer; routine and intermediate keep the configured cap. */
+export const ANALYST_ADVANCED_ATTEMPT_TIMEOUT_MS = 15000;
+/** Time preserved after the attempt for validation, fallback formatting, and response delivery. */
+export const ANALYST_ATTEMPT_START_MARGIN_MS = 500;
+
+/**
+ * Resolves the single-attempt timeout for an Analyst request. Advanced
+ * requests receive up to 15 seconds provided the remaining execution budget
+ * permits it; the result never exceeds the remaining budget minus the safety
+ * margin, so the provider call cannot overrun the enclosing function deadline.
+ */
+export function resolveAnalystAttemptTimeoutMs(
+  tier: AnalystModelTier,
+  configuredAttemptTimeoutMs: number,
+  remainingBudgetMs: number
+): number {
+  const base = tier === 'advanced' ? ANALYST_ADVANCED_ATTEMPT_TIMEOUT_MS : configuredAttemptTimeoutMs;
+  return Math.min(base, Math.max(1, remainingBudgetMs - ANALYST_ATTEMPT_START_MARGIN_MS));
+}

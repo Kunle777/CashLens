@@ -1,0 +1,781 @@
+diff --git a/src/server/__tests__/geminiClient.test.ts b/src/server/__tests__/geminiClient.test.ts
+index 6cb4b9c..d7a3246 100644
+--- a/src/server/__tests__/geminiClient.test.ts
++++ b/src/server/__tests__/geminiClient.test.ts
+@@ -10,6 +10,7 @@ import {
+   GeminiStructuredResponseError,
+   executeGeminiWithFallback,
+   executeGeminiOnce,
++  getAnalystThinkingLevel,
+   GeminiRequestTimeoutError,
+   executeWithRetry,
+   GeminiExecutionError,
+@@ -25,7 +26,7 @@ import {
+   createAttemptMetadataHolder,
+   resolveAttemptDiagnosticMetadata,
+ } from '../geminiClient';
+-import { classifyAnalystTier } from '../analystModelRouter.ts';
++import { ANALYST_ADVANCED_ATTEMPT_TIMEOUT_MS, classifyAnalystTier, resolveAnalystAttemptTimeoutMs } from '../analystModelRouter.ts';
+ 
+ test('chat message config preserves system instruction and uses SDK JSON schema output config', () => {
+   const controller = new AbortController();
+@@ -632,6 +633,8 @@ test('single-attempt execution never retries or falls back on 429, 503 or timeou
+     new Error('429 RESOURCE_EXHAUSTED: Quota exceeded for free_tier_requests'),
+     new Error('503 UNAVAILABLE: model overloaded'),
+     new GeminiRequestTimeoutError('attempt timed out'),
++    new GeminiStructuredResponseError('incomplete_response'),
++    new Error('401 UNAUTHENTICATED: API key not valid'),
+   ];
+   for (const failure of failures) {
+     const calls: string[] = [];
+@@ -833,3 +836,42 @@ test('Analyst parser keeps the full figure list for validation and truncates pro
+   assert.equal(parsed.answer.relevantFigures.length, 12);
+   assert.equal(parsed.answer.directAnswer, 'First part ends.');
+ });
++
++test('advanced Analyst attempts receive a 15s timeout capped by the execution budget', () => {
++  assert.equal(ANALYST_ADVANCED_ATTEMPT_TIMEOUT_MS, 15000);
++  assert.equal(resolveAnalystAttemptTimeoutMs('advanced', 9500, 23000), 15000);
++  assert.equal(resolveAnalystAttemptTimeoutMs('advanced', 9500, 8000), 7500);
++  assert.equal(resolveAnalystAttemptTimeoutMs('routine', 9500, 23000), 9500);
++  assert.equal(resolveAnalystAttemptTimeoutMs('intermediate', 9500, 23000), 9500);
++  assert.equal(resolveAnalystAttemptTimeoutMs('routine', 9500, 8000), 7500);
++  for (const tier of ['routine', 'intermediate', 'advanced'] as const) {
++    for (const remaining of [23000, 12000, 8000, 1000]) {
++      const capped = resolveAnalystAttemptTimeoutMs(tier, 9500, remaining);
++      assert.ok(capped <= Math.max(1, remaining - 500));
++    }
++  }
++});
++
++test('Analyst thinking uses the supported MINIMAL level unless disabled', () => {
++  assert.equal(getAnalystThinkingLevel('gemini-3.1-flash-lite', {}), 'MINIMAL');
++  assert.equal(getAnalystThinkingLevel('gemini-3.1-flash-lite', { GEMINI_THINKING_DISABLED_MODELS: 'gemini-3.1-flash-lite' }), null);
++  assert.equal(getAnalystThinkingLevel('gemini-2.0-flash', {}), null);
++});
++
++test('attempt diagnostics honor an explicit thinking-level label', async () => {
++  const events: Array<{ thinkingLevel: string; outcome: string }> = [];
++  await executeWithRetry(async () => 'ok', {
++    maxRetries: 0, modelName: 'gemini-3.1-flash-lite', thinkingLevelLabel: 'MINIMAL',
++    logger: { info: () => {}, warn: () => {}, error: () => {} },
++    onAttemptDiagnostic: (event) => { events.push(event); },
++  });
++  await assert.rejects(
++    () => executeWithRetry(async () => { throw new Error('503 UNAVAILABLE: x'); }, {
++      maxRetries: 0, modelName: 'gemini-3.1-flash-lite', thinkingLevelLabel: 'MINIMAL',
++      logger: { info: () => {}, warn: () => {}, error: () => {} },
++      onAttemptDiagnostic: (event) => { events.push(event); },
++    }),
++    () => true
++  );
++  assert.deepEqual(events.map((entry) => [entry.outcome, entry.thinkingLevel]), [['success', 'MINIMAL'], ['failure', 'MINIMAL']]);
++});
+diff --git a/src/server/__tests__/vercelApp.test.ts b/src/server/__tests__/vercelApp.test.ts
+index 2f83777..6f17a8d 100644
+--- a/src/server/__tests__/vercelApp.test.ts
++++ b/src/server/__tests__/vercelApp.test.ts
+@@ -3,8 +3,8 @@ import fs from 'node:fs';
+ import http from 'node:http';
+ import path from 'node:path';
+ import test from 'node:test';
+-import { createApiApp, formatAnalystConversationContext, isAnalystResponseGrounded, sanitizeAnalystUserHistory } from '../app.ts';
+-import { buildAnalystMetricEvidence, normalizeGroundedAnalystEvidence, truncateAnalystProseToSentence, validateAnalystResponseGrounding } from '../analystGrounding.ts';
++import { ANALYST_CAUSAL_GUARDRAILS, createApiApp, formatAnalystConversationContext, isAnalystResponseGrounded, sanitizeAnalystUserHistory } from '../app.ts';
++import { buildAnalystMetricEvidence, filterUngroundedAnalystClaims, normalizeGroundedAnalystEvidence, truncateAnalystProseToSentence, validateAnalystResponseGrounding } from '../analystGrounding.ts';
+ import { buildAnalystPromptPack, measurePromptPackBytes, resolvePromptFocus } from '../analystPromptContext.ts';
+ import { buildQuestionFinancialContext, retrieveScopedBusinessLedger } from '../financialContextService.ts';
+ import { classifyAnalystTier } from '../analystModelRouter.ts';
+@@ -786,3 +786,90 @@ test('Analyst deterministic fallback tells the user AI analysis is temporarily u
+     else process.env.GEMINI_API_KEY = previousKey;
+   }
+ });
++
++test('causal guardrails ban invented explanations and require observation wording', () => {
++  const text = ANALYST_CAUSAL_GUARDRAILS.join(' ');
++  assert.ok(ANALYST_CAUSAL_GUARDRAILS.length >= 3);
++  assert.match(text, /because/);
++  assert.match(text, /due to/);
++  assert.match(text, /caused by/);
++  assert.match(text, /observation/);
++  assert.match(text, /do not establish/);
++  assert.match(text, /uncertainty/);
++  assert.match(text, /three layers/);
++  assert.match(text, /established fact/);
++  for (const line of ANALYST_CAUSAL_GUARDRAILS) assert.ok(line.length > 0);
++});
++
++test('claim filter retains valid statements while dropping one unsupported causal sentence', () => {
++  const context = groundingFixture();
++  const bad = answer('Cash collected was NGN 600.', [figure('cash_collections.current', 'NGN 600')], 'Collections held steady this period because a named customer delayed payment.');
++  assert.equal(validateAnalystResponseGrounding(bad, context).grounded, false);
++  assert.equal(validateAnalystResponseGrounding(bad, context).reasonCode, 'unsupported_causal_claim');
++  const filtered = filterUngroundedAnalystClaims(bad, context);
++  if (!filtered.answer) assert.fail('expected surviving answer');
++  assert.equal(filtered.removedClaims, 1);
++  assert.deepEqual(filtered.removedReasonCodes, ['unsupported_causal_claim']);
++  assert.equal(filtered.reasonCode, null);
++  assert.equal(filtered.answer.directAnswer, 'Cash collected was NGN 600.');
++  assert.doesNotMatch(filtered.answer.explanation, /delayed payment/);
++  assert.equal(validateAnalystResponseGrounding(filtered.answer, context).grounded, true);
++});
++
++test('claim filter drops an unsupported figure while keeping valid claims', () => {
++  const context = groundingFixture();
++  const bad = answer('Cash collected was NGN 600.', [figure('cash_collections.current', 'NGN 600'), figure('expenses_paid.current', 'NGN 111')]);
++  assert.equal(validateAnalystResponseGrounding(bad, context).reasonCode, 'relevant_figure_value_mismatch');
++  const filtered = filterUngroundedAnalystClaims(bad, context);
++  if (!filtered.answer) assert.fail('expected surviving answer');
++  assert.equal(filtered.removedClaims, 1);
++  assert.deepEqual(filtered.removedReasonCodes, ['relevant_figure_value_mismatch']);
++  assert.equal(filtered.answer.relevantFigures.length, 1);
++  assert.equal(filtered.answer.relevantFigures[0].metricId, 'cash_collections.current');
++  assert.equal(validateAnalystResponseGrounding(filtered.answer, context).grounded, true);
++});
++
++test('claim filter returns null when no claims are safely retainable', () => {
++  const context = groundingFixture();
++  const bad = answer('Stock purchases caused the cash position to fall.', []);
++  const filtered = filterUngroundedAnalystClaims(bad, context);
++  assert.equal(filtered.answer, null);
++  assert.equal(filtered.reasonCode, 'unsupported_causal_claim');
++  assert.equal(filtered.removedClaims, 1);
++});
++
++test('claim filter drops an uncited money sentence while keeping cited claims', () => {
++  const context = groundingFixture();
++  const bad = answer('Cash collected was NGN 600. Expenses paid were NGN 900.', [figure('cash_collections.current', 'NGN 600')]);
++  assert.equal(validateAnalystResponseGrounding(bad, context).reasonCode, 'money_missing_citation');
++  const filtered = filterUngroundedAnalystClaims(bad, context);
++  if (!filtered.answer) assert.fail('expected surviving answer');
++  assert.deepEqual(filtered.removedReasonCodes, ['money_missing_citation']);
++  assert.equal(filtered.answer.directAnswer, 'Cash collected was NGN 600.');
++  assert.doesNotMatch(filtered.answer.directAnswer, /Expenses paid/);
++  assert.equal(validateAnalystResponseGrounding(filtered.answer, context).grounded, true);
++});
++
++test('claim filter preserves evidence and never weakens strict validation', () => {
++  const context = groundingFixture();
++  const tx = { date: '2026-11-06', counterparty: 'Test', amount: 'NGN 100', referenceOrNote: 'X' };
++  const bad = { ...answer('Cash collected was NGN 600.', [figure('cash_collections.current', 'NGN 600')], 'Collections held steady because suppliers raised prices.'), evidenceTransactions: [tx] };
++  assert.equal(validateAnalystResponseGrounding(bad, context).grounded, false);
++  const filtered = filterUngroundedAnalystClaims(bad, context);
++  if (!filtered.answer) assert.fail('expected surviving answer');
++  assert.deepEqual(filtered.answer.evidenceTransactions, [tx]);
++  assert.equal(filtered.answer.relevantFigures.length, 1);
++  assert.equal(validateAnalystResponseGrounding(filtered.answer, context).grounded, true);
++  assert.equal(validateAnalystResponseGrounding(bad, context).reasonCode, 'unsupported_causal_claim');
++});
++
++test('claim filter removes multiple unsupported sentences across passes', () => {
++  const context = groundingFixture();
++  const bad = answer('Cash collected was NGN 600.', [figure('cash_collections.current', 'NGN 600')], 'Expenses rose because suppliers raised prices. Sales fell because customers delayed payment.');
++  const filtered = filterUngroundedAnalystClaims(bad, context);
++  if (!filtered.answer) assert.fail('expected surviving answer');
++  assert.equal(filtered.removedClaims, 2);
++  assert.deepEqual(filtered.removedReasonCodes, ['unsupported_causal_claim', 'unsupported_causal_claim']);
++  assert.equal(filtered.answer.explanation, '');
++  assert.equal(validateAnalystResponseGrounding(filtered.answer, context).grounded, true);
++});
+diff --git a/src/server/analystGrounding.ts b/src/server/analystGrounding.ts
+index c8065f5..3b3d6dc 100644
+--- a/src/server/analystGrounding.ts
++++ b/src/server/analystGrounding.ts
+@@ -211,10 +211,15 @@ function containsMarker(sentence: string, markers: RegExp[]): boolean {
+   return markers.some((pattern) => pattern.test(sentence));
+ }
+ 
+-function sentenceAround(value: string, offset: number): string {
++function sentenceSpanAround(value: string, offset: number): { start: number; end: number } {
+   const sentenceStart = Math.max(value.lastIndexOf('.', offset), value.lastIndexOf('!', offset), value.lastIndexOf('?', offset), value.lastIndexOf('\n', offset)) + 1;
+   const sentenceEndCandidates = ['.', '!', '?', '\n'].map((mark) => value.indexOf(mark, offset)).filter((index) => index >= 0);
+-  return value.slice(sentenceStart, sentenceEndCandidates.length ? Math.min(...sentenceEndCandidates) : value.length);
++  return { start: sentenceStart, end: sentenceEndCandidates.length ? Math.min(...sentenceEndCandidates) : value.length };
++}
++
++function sentenceAround(value: string, offset: number): string {
++  const span = sentenceSpanAround(value, offset);
++  return value.slice(span.start, span.end);
+ }
+ 
+ const MONEY_PRESENCE_PATTERN = /(?:\bNGN\b|₦|\$)\s*[+-]?\d[\d,]*(?:\.\d+)?\s*[kmb]?|\b[+-]?\d{1,3}(?:,\d{3})+(?:\.\d+)?\b|\b[+-]?\d+(?:\.\d+)?\s*[kmb]\b/i;
+@@ -310,10 +315,14 @@ function validateLabeledNumbersField(
+   markers: RegExp[],
+   currencyCode: string,
+   contextText: string
+-): boolean {
+-  if (!field) return true;
++): { ok: true } | { ok: false; start: number; end: number } {
++  if (!field) return { ok: true };
+   const sentences = field.split(/(?<=[.!?\n])\s+/);
++  let cursor = 0;
+   for (const sentence of sentences) {
++    const start = field.indexOf(sentence, cursor);
++    cursor = start + sentence.length;
++    const failed = { ok: false as const, start, end: start + sentence.length };
+     const hasMoney = MONEY_PRESENCE_PATTERN.test(sentence);
+     const hasPercentage = PERCENTAGE_PRESENCE_PATTERN.test(sentence);
+     const dateMatches = sentence.match(/\b\d{4}-\d{2}-\d{2}\b/g) || [];
+@@ -321,12 +330,12 @@ function validateLabeledNumbersField(
+     if (!hasMoney && !hasPercentage && unknownDates.length === 0) continue;
+     if (hasMoney) {
+       for (const entry of extractSentenceMoneyAmounts(sentence)) {
+-        if (!currencyClaimMatchesContext(entry.raw, currencyCode)) return false;
++        if (!currencyClaimMatchesContext(entry.raw, currencyCode)) return failed;
+       }
+     }
+-    if (!containsMarker(sentence, markers)) return false;
++    if (!containsMarker(sentence, markers)) return failed;
+   }
+-  return true;
++  return { ok: true };
+ }
+ 
+ const CLAIM_METRIC_PATTERNS: Array<{ ids: string[]; pattern: RegExp }> = [
+@@ -376,13 +385,13 @@ function claimIdsNearOffset(value: string, offset: number, evidence: AnalystMetr
+ 
+ const ORDINARY_WORD_MONTHS = new Set(['May', 'March']);
+ 
+-function hasWrongMonthOnlyLabel(answerText: string, startDate: string, endDate: string): boolean {
++function hasWrongMonthOnlyLabel(answerText: string, startDate: string, endDate: string): { matched: boolean; start: number; end: number } {
+   const months = ['January', 'February', 'March', 'April', 'May', 'June', 'July', 'August', 'September', 'October', 'November', 'December'];
+   const [startYear, startMonth, startDay] = startDate.split('-').map(Number);
+   const [endYear, endMonth, endDay] = endDate.split('-').map(Number);
+   const fullMonth = startYear === endYear && startMonth === endMonth && startDay === 1 &&
+     endDay === new Date(Date.UTC(endYear, endMonth, 0)).getUTCDate();
+-  if (fullMonth) return false;
++  if (fullMonth) return { matched: false, start: 0, end: 0 };
+   for (const month of months) {
+     const expression = new RegExp(`\\b${month}(?:\\s+\\d{4})?\\b`, 'gi');
+     for (const match of answerText.matchAll(expression)) {
+@@ -394,13 +403,13 @@ function hasWrongMonthOnlyLabel(answerText: string, startDate: string, endDate:
+       if (/\b\d{1,2}\b/.test(nearby)) continue;
+       const sentence = sentenceAround(answerText, match.index ?? 0);
+       if (!MONEY_PRESENCE_PATTERN.test(sentence) && !PERCENTAGE_PRESENCE_PATTERN.test(sentence)) continue;
+-      return true;
++      return { matched: true, start: match.index ?? 0, end: (match.index ?? 0) + match[0].length };
+     }
+   }
+-  return false;
++  return { matched: false, start: 0, end: 0 };
+ }
+ 
+-function unsupportedCausalClaim(answerText: string, evidence: AnalystMetricEvidence[]): boolean {
++function unsupportedCausalClaim(answerText: string, evidence: AnalystMetricEvidence[]): { matched: boolean; start: number; end: number } {
+   const causal = /\b(?:because|due to|caus(?:e|es|ed|ing)(?: by)?|driven by|as a result of|resulted from|contributed to)\b/gi;
+   for (const match of answerText.matchAll(causal)) {
+     const tail = answerText.slice((match.index ?? 0) + match[0].length).split(/[.!?\n]/, 1)[0] || '';
+@@ -413,15 +422,36 @@ function unsupportedCausalClaim(answerText: string, evidence: AnalystMetricEvide
+     const categoryContribution = /\bcontributed to\b/i.test(match[0] + tail) &&
+       evidence.some((item) => item.metricId.startsWith('expense_category.current:') &&
+         item.label && tail.toLowerCase().includes(item.label.toLowerCase()));
+-    if (!categoryContribution) return true;
++    if (!categoryContribution) return { matched: true, start: match.index ?? 0, end: (match.index ?? 0) + match[0].length };
+   }
+-  return false;
++  return { matched: false, start: 0, end: 0 };
++}
++
++export type AnalystGroundingFailureField =
++  | 'directAnswer'
++  | 'explanation'
++  | 'missingInfoOrAssumptions'
++  | 'practicalNextConsideration'
++  | 'illustrativeAssumptions';
++
++/**
++ * Locates the exact claim that failed validation using field names and
++ * character offsets only. Privacy-safe: carries no claim text, amounts,
++ * counterparties, or other financial PII.
++ */
++export interface AnalystGroundingFailureLocation {
++  field?: AnalystGroundingFailureField;
++  startOffset?: number;
++  endOffset?: number;
++  figureIndex?: number;
+ }
+ 
+ export interface AnalystGroundingVerdict {
+   grounded: boolean;
+   /** Names the failed check when grounded is false; null when grounded. Privacy-safe: no claim text or PII. */
+   reasonCode: AnalystGroundingReasonCode | null;
++  /** Locates the offending claim for safe sentence-level filtering; null when grounded. */
++  location: AnalystGroundingFailureLocation | null;
+ }
+ 
+ /** Boolean wrapper preserved for existing callers; prefer validateAnalystResponseGrounding for diagnostics. */
+@@ -437,7 +467,7 @@ export function validateAnalystResponseGrounding(
+   answer: AnalystStructuredAnswer,
+   context: Record<string, unknown>
+ ): AnalystGroundingVerdict {
+-  const fail = (reasonCode: AnalystGroundingReasonCode): AnalystGroundingVerdict => ({ grounded: false, reasonCode });
++  const fail = (reasonCode: AnalystGroundingReasonCode, location: AnalystGroundingFailureLocation | null = null): AnalystGroundingVerdict => ({ grounded: false, reasonCode, location });
+   const evidence = buildAnalystMetricEvidence(context);
+   const period = asObject(context.resolvedPeriod);
+   const start = asText(period.startDate);
+@@ -448,25 +478,32 @@ export function validateAnalystResponseGrounding(
+   const currencyCode = asText(asObject(context.business).currency) || 'NGN';
+   const selectedIds = new Set<string>();
+ 
+-  for (const figure of answer.relevantFigures) {
++  for (const [figureIndex, figure] of answer.relevantFigures.entries()) {
+     const metricId = figure.metricId || '';
+     const source = evidence.find((item) => item.metricId === metricId);
+-    if (!source) return fail('relevant_figure_unknown_metric');
++    if (!source) return fail('relevant_figure_unknown_metric', { figureIndex });
+     if (!sameValue(figure.value, source) ||
+-      figure.periodStartDate !== source.periodStartDate || figure.periodEndDate !== source.periodEndDate) return fail('relevant_figure_value_mismatch');
+-    if (source.denominatorMetricId && !evidence.some((item) => item.metricId === source.denominatorMetricId)) return fail('relevant_figure_denominator_missing');
+-    if (source.deltaMetricId && !evidence.some((item) => item.metricId === source.deltaMetricId)) return fail('relevant_figure_delta_missing');
+-    if (source.shareOfMetricId && !evidence.some((item) => item.metricId === source.shareOfMetricId)) return fail('relevant_figure_denominator_missing');
++      figure.periodStartDate !== source.periodStartDate || figure.periodEndDate !== source.periodEndDate) return fail('relevant_figure_value_mismatch', { figureIndex });
++    if (source.denominatorMetricId && !evidence.some((item) => item.metricId === source.denominatorMetricId)) return fail('relevant_figure_denominator_missing', { figureIndex });
++    if (source.deltaMetricId && !evidence.some((item) => item.metricId === source.deltaMetricId)) return fail('relevant_figure_delta_missing', { figureIndex });
++    if (source.shareOfMetricId && !evidence.some((item) => item.metricId === source.shareOfMetricId)) return fail('relevant_figure_denominator_missing', { figureIndex });
+     selectedIds.add(metricId);
+   }
+ 
+   const illustrativeText = answer.illustrativeAssumptions || '';
+-  const verifiedFields = [answer.directAnswer, answer.explanation, answer.missingInfoOrAssumptions];
++  const verifiedEntries = [
++    ['directAnswer', answer.directAnswer],
++    ['explanation', answer.explanation],
++    ['missingInfoOrAssumptions', answer.missingInfoOrAssumptions],
++  ] as const;
++  const verifiedFields = verifiedEntries.map(([, text]) => text);
+   const verifiedText = verifiedFields.join(' ');
+-  if (hasWrongMonthOnlyLabel(verifiedText, start, end)) return fail('unsupported_month_label');
+-  if (unsupportedCausalClaim(verifiedText, evidence)) return fail('unsupported_causal_claim');
+-  const datesInAnswer = verifiedText.match(/\b\d{4}-\d{2}-\d{2}\b/g) || [];
+-  if (datesInAnswer.some((date) => !contextText.includes(date))) return fail('unsupported_date');
++  const monthOffence = hasWrongMonthOnlyLabel(verifiedText, start, end);
++  if (monthOffence.matched) return fail('unsupported_month_label', fieldLocationForJoinedOffset(verifiedEntries, monthOffence.start, monthOffence.end));
++  const causalOffence = unsupportedCausalClaim(verifiedText, evidence);
++  if (causalOffence.matched) return fail('unsupported_causal_claim', fieldLocationForJoinedOffset(verifiedEntries, causalOffence.start, causalOffence.end));
++  const unsupportedDate = [...verifiedText.matchAll(/\b\d{4}-\d{2}-\d{2}\b/g)].find((match) => !contextText.includes(match[0]));
++  if (unsupportedDate) return fail('unsupported_date', fieldLocationForJoinedOffset(verifiedEntries, unsupportedDate.index ?? 0, (unsupportedDate.index ?? 0) + unsupportedDate[0].length));
+ 
+   const excludedAmounts = buildExcludedAmountEvidence(context);
+   const anomalyAmounts = buildAnomalyAmountEvidence(context);
+@@ -476,7 +513,7 @@ export function validateAnalystResponseGrounding(
+     /\(?\b([+\-\u2212]?\d{1,3}(?:,\d{3})+(?:\.\d+)?)\b\)?/g,
+     /\b([+-]?\d+(?:\.\d+)?)\s*([kmb])\b/gi,
+   ];
+-  for (const field of verifiedFields) {
++  for (const [fieldName, field] of verifiedEntries) {
+     for (const pattern of moneyPatterns) {
+       for (const match of field.matchAll(pattern)) {
+         const index = match.index ?? 0;
+@@ -484,7 +521,7 @@ export function validateAnalystResponseGrounding(
+           match[2]?.toLowerCase() === 'k' ? 1_000 : match[2]?.toLowerCase() === 'm' ? 1_000_000 : match[2]?.toLowerCase() === 'b' ? 1_000_000_000 : 1
+         );
+         const amount = applyMoneySign(match[0], magnitude);
+-        if (!currencyClaimMatchesContext(match[0], currencyCode)) return fail('currency_mismatch');
++        if (!currencyClaimMatchesContext(match[0], currencyCode)) return fail('currency_mismatch', { field: fieldName, startOffset: index, endOffset: index + match[0].length });
+         const ids = claimIdsNearOffset(field, index, evidence);
+         const metricMatch = ids.some((id) => {
+           const source = evidence.find((item) => item.metricId === id);
+@@ -494,71 +531,195 @@ export function validateAnalystResponseGrounding(
+         const sentence = sentenceAround(field, index);
+         if (sentenceAllowsExcludedAmount(sentence, amount, excludedAmounts)) continue;
+         if (sentenceAllowsAnomalyAmount(sentence, amount, anomalyAmounts)) continue;
+-        if (ids.length === 0) return fail('money_missing_attribution');
++        if (ids.length === 0) return fail('money_missing_attribution', { field: fieldName, startOffset: index, endOffset: index + match[0].length });
+         const attributedValueMatches = ids.some((id) => {
+           const source = evidence.find((item) => item.metricId === id);
+           return source?.unit === 'NGN' && Math.abs((parseNumeric(source.value, 'NGN') ?? NaN) - amount) < 0.005;
+         });
+-        if (!attributedValueMatches) return fail('money_value_mismatch');
+-        return fail('money_missing_citation');
++        if (!attributedValueMatches) return fail('money_value_mismatch', { field: fieldName, startOffset: index, endOffset: index + match[0].length });
++        return fail('money_missing_citation', { field: fieldName, startOffset: index, endOffset: index + match[0].length });
+       }
+     }
+   }
+ 
+   const percentagePattern = /\b([+-]?\d+(?:\.\d+)?)%/g;
+-  for (const field of verifiedFields) {
++  for (const [fieldName, field] of verifiedEntries) {
+     for (const match of field.matchAll(percentagePattern)) {
+       const index = match.index ?? 0;
+       const percentage = Number(match[1]);
+       if (!claimIdsNearOffset(field, index, evidence).some((id) => {
+         const source = evidence.find((item) => item.metricId === id && item.unit === 'percent');
+         return Boolean(source && selectedIds.has(id) && sameValue(match[0], source) && source.denominatorMetricId && (source.deltaMetricId || source.shareOfMetricId));
+-      })) return fail('ungrounded_percentage');
+-      if (!Number.isFinite(percentage)) return fail('nonfinite_percentage');
++      })) return fail('ungrounded_percentage', { field: fieldName, startOffset: index, endOffset: index + match[0].length });
++      if (!Number.isFinite(percentage)) return fail('nonfinite_percentage', { field: fieldName, startOffset: index, endOffset: index + match[0].length });
+     }
+   }
+ 
+   const text = answer.directAnswer.toLowerCase();
+-  if (/\b(?:invoice sales|sales recorded through invoices|recorded sales)\b.{0,45}\b(?:increased|rose|grew|went up|decreased|fell|dropped)\b/i.test(text)) {
++  const invoiceTrend = /\b(?:invoice sales|sales recorded through invoices|recorded sales)\b.{0,45}\b(?:increased|rose|grew|went up|decreased|fell|dropped)\b/i.exec(text);
++  if (invoiceTrend) {
++    const trendLocation: AnalystGroundingFailureLocation = { field: 'directAnswer', startOffset: invoiceTrend.index, endOffset: invoiceTrend.index + invoiceTrend[0].length };
+     const current = evidence.find((item) => item.metricId === 'invoice_sales.current');
+     const previous = evidence.find((item) => item.metricId === 'invoice_sales.previous');
+-    if (!current || !previous) return fail('unsupported_trend_invoice_sales');
++    if (!current || !previous) return fail('unsupported_trend_invoice_sales', trendLocation);
+     const delta = (parseNumeric(current.value, 'NGN') ?? 0) - (parseNumeric(previous.value, 'NGN') ?? 0);
+-    if (/\b(?:increased|rose|grew|went up)\b/i.test(text) && delta <= 0) return fail('unsupported_trend_invoice_sales');
+-    if (/\b(?:decreased|fell|dropped)\b/i.test(text) && delta >= 0) return fail('unsupported_trend_invoice_sales');
++    if (/\b(?:increased|rose|grew|went up)\b/i.test(text) && delta <= 0) return fail('unsupported_trend_invoice_sales', trendLocation);
++    if (/\b(?:decreased|fell|dropped)\b/i.test(text) && delta >= 0) return fail('unsupported_trend_invoice_sales', trendLocation);
+   }
+-  if (/\b(?:expenses? paid|paid expenses)\b.{0,45}\b(?:increased|rose|grew|went up|decreased|fell|dropped)\b/i.test(text)) {
++  const expensesTrend = /\b(?:expenses? paid|paid expenses)\b.{0,45}\b(?:increased|rose|grew|went up|decreased|fell|dropped)\b/i.exec(text);
++  if (expensesTrend) {
++    const trendLocation: AnalystGroundingFailureLocation = { field: 'directAnswer', startOffset: expensesTrend.index, endOffset: expensesTrend.index + expensesTrend[0].length };
+     const current = evidence.find((item) => item.metricId === 'expenses_paid.current');
+     const previous = evidence.find((item) => item.metricId === 'expenses_paid.previous');
+-    if (!current || !previous) return fail('unsupported_trend_expenses');
++    if (!current || !previous) return fail('unsupported_trend_expenses', trendLocation);
+     const delta = (parseNumeric(current.value, 'NGN') ?? 0) - (parseNumeric(previous.value, 'NGN') ?? 0);
+-    if (/\b(?:increased|rose|grew|went up)\b/i.test(text) && delta <= 0) return fail('unsupported_trend_expenses');
+-    if (/\b(?:decreased|fell|dropped)\b/i.test(text) && delta >= 0) return fail('unsupported_trend_expenses');
++    if (/\b(?:increased|rose|grew|went up)\b/i.test(text) && delta <= 0) return fail('unsupported_trend_expenses', trendLocation);
++    if (/\b(?:decreased|fell|dropped)\b/i.test(text) && delta >= 0) return fail('unsupported_trend_expenses', trendLocation);
+   }
+-  if (/\b(?:cash collected|cash collections?|money received)\b.{0,45}\b(?:increased|rose|grew|went up|decreased|fell|dropped)\b/i.test(text)) {
++  const collectionsTrend = /\b(?:cash collected|cash collections?|money received)\b.{0,45}\b(?:increased|rose|grew|went up|decreased|fell|dropped)\b/i.exec(text);
++  if (collectionsTrend) {
++    const trendLocation: AnalystGroundingFailureLocation = { field: 'directAnswer', startOffset: collectionsTrend.index, endOffset: collectionsTrend.index + collectionsTrend[0].length };
+     const current = evidence.find((item) => item.metricId === 'cash_collections.current');
+     const previous = evidence.find((item) => item.metricId === 'cash_collections.previous');
+-    if (!current || !previous) return fail('unsupported_trend_collections');
++    if (!current || !previous) return fail('unsupported_trend_collections', trendLocation);
+     const delta = (parseNumeric(current.value, 'NGN') ?? 0) - (parseNumeric(previous.value, 'NGN') ?? 0);
+-    if (/\b(?:increased|rose|grew|went up)\b/i.test(text) && delta <= 0) return fail('unsupported_trend_collections');
+-    if (/\b(?:decreased|fell|dropped)\b/i.test(text) && delta >= 0) return fail('unsupported_trend_collections');
++    if (/\b(?:increased|rose|grew|went up)\b/i.test(text) && delta <= 0) return fail('unsupported_trend_collections', trendLocation);
++    if (/\b(?:decreased|fell|dropped)\b/i.test(text) && delta >= 0) return fail('unsupported_trend_collections', trendLocation);
+   }
+-  if (/\bcash position\b.{0,45}\b(?:reducing|falling|declining|going down|decreased|fell|dropped)\b/i.test(text)) {
++  const cashPositionTrend = /\bcash position\b.{0,45}\b(?:reducing|falling|declining|going down|decreased|fell|dropped)\b/i.exec(text);
++  if (cashPositionTrend) {
+     const movement = evidence.find((item) => item.metricId === 'cash_movement.current');
+-    if (!movement || (parseNumeric(movement.value, 'NGN') ?? 0) >= 0) return fail('unsupported_trend_cash_position');
++    if (!movement || (parseNumeric(movement.value, 'NGN') ?? 0) >= 0) return fail('unsupported_trend_cash_position', { field: 'directAnswer', startOffset: cashPositionTrend.index, endOffset: cashPositionTrend.index + cashPositionTrend[0].length });
+   }
+-  if (/\b(?:receivables?|customers? (?:still )?owe|unpaid customer invoices?|payables?|unpaid supplier bills?|supplier obligations?)\b.{0,45}\b(?:increased|rose|grew|went up|decreased|fell(?!\s+due\b)|dropped)\b/i.test(text)) return fail('unsupported_trend_snapshot');
+-  if (/\bexpenses? paid\b.{0,60}\b(?:exceed(?:s|ed)?|more than)\b.{0,40}\bcash collected\b/i.test(text)) {
++  const snapshotTrend = /\b(?:receivables?|customers? (?:still )?owe|unpaid customer invoices?|payables?|unpaid supplier bills?|supplier obligations?)\b.{0,45}\b(?:increased|rose|grew|went up|decreased|fell(?!\s+due\b)|dropped)\b/i.exec(text);
++  if (snapshotTrend) return fail('unsupported_trend_snapshot', { field: 'directAnswer', startOffset: snapshotTrend.index, endOffset: snapshotTrend.index + snapshotTrend[0].length });
++  const exceedClaim = /\bexpenses? paid\b.{0,60}\b(?:exceed(?:s|ed)?|more than)\b.{0,40}\bcash collected\b/i.exec(text);
++  if (exceedClaim) {
+     const paid = evidence.find((item) => item.metricId === 'expenses_paid.current');
+     const collected = evidence.find((item) => item.metricId === 'cash_collections.current');
+-    if (!paid || !collected || (parseNumeric(paid.value, 'NGN') ?? 0) <= (parseNumeric(collected.value, 'NGN') ?? 0)) return fail('unsupported_expenses_exceed_collections');
++    if (!paid || !collected || (parseNumeric(paid.value, 'NGN') ?? 0) <= (parseNumeric(collected.value, 'NGN') ?? 0)) return fail('unsupported_expenses_exceed_collections', { field: 'directAnswer', startOffset: exceedClaim.index, endOffset: exceedClaim.index + exceedClaim[0].length });
+   }
++  const advisoryEntries = [...verifiedEntries, ['practicalNextConsideration', answer.practicalNextConsideration], ['illustrativeAssumptions', illustrativeText]] as const;
+   const advisoryText = [verifiedText, answer.practicalNextConsideration, illustrativeText].join(' ');
+-  if (/customers? (?:delayed|stopped|increased|reduced|failed to pay)|suppliers? (?:raised|increased|reduced) prices|prices? (?:rose|increased|fell) because/i.test(advisoryText)) return fail('unsupported_advisory_causal');
++  const advisoryOffence = /customers? (?:delayed|stopped|increased|reduced|failed to pay)|suppliers? (?:raised|increased|reduced) prices|prices? (?:rose|increased|fell) because/i.exec(advisoryText);
++  if (advisoryOffence) return fail('unsupported_advisory_causal', fieldLocationForJoinedOffset(advisoryEntries, advisoryOffence.index, advisoryOffence.index + advisoryOffence[0].length));
++
++  const recommendationCheck = validateLabeledNumbersField(answer.practicalNextConsideration, RECOMMENDATION_MARKERS, currencyCode, contextText);
++  if (!recommendationCheck.ok) return fail('unmarked_recommendation_figure', { field: 'practicalNextConsideration', startOffset: recommendationCheck.start, endOffset: recommendationCheck.end });
++  const illustrativeCheck = validateLabeledNumbersField(illustrativeText, ILLUSTRATIVE_MARKERS, currencyCode, contextText);
++  if (!illustrativeCheck.ok) return fail('unmarked_illustrative_figure', { field: 'illustrativeAssumptions', startOffset: illustrativeCheck.start, endOffset: illustrativeCheck.end });
++  return { grounded: true, reasonCode: null, location: null };
++}
++
++/**
++ * Maps an offset inside space-joined field text back to the owning field and
++ * field-local offsets. Defensive fallback targets the end of the last field;
++ * even a wrong location cannot produce invalid output because the filter
++ * revalidates after every removal.
++ */
++function fieldLocationForJoinedOffset(
++  entries: ReadonlyArray<readonly [AnalystGroundingFailureField, string]>,
++  joinedStart: number,
++  joinedEnd: number
++): AnalystGroundingFailureLocation {
++  let cursor = 0;
++  for (const [field, text] of entries) {
++    const fieldEnd = cursor + text.length;
++    if (joinedStart >= cursor && joinedStart < fieldEnd) {
++      return { field, startOffset: joinedStart - cursor, endOffset: Math.min(joinedEnd, fieldEnd) - cursor };
++    }
++    cursor = fieldEnd + 1;
++  }
++  const [lastField, lastText] = entries[entries.length - 1];
++  return { field: lastField, startOffset: lastText.length, endOffset: lastText.length };
++}
++
++/** Removes the sentence containing the given span, swallowing its terminator and surrounding whitespace. */
++function removeSentenceAtOffsets(field: string, startOffset: number, endOffset: number): string {
++  const { start } = sentenceSpanAround(field, startOffset);
++  const { end: spanEnd } = sentenceSpanAround(field, endOffset);
++  let end = spanEnd;
++  if (end < field.length && '.!?\n'.includes(field[end])) end += 1;
++  while (end < field.length && /\s/.test(field[end])) end += 1;
++  return (field.slice(0, start) + ' ' + field.slice(end)).replace(/\s+/g, ' ').trim();
++}
++
++function removeFieldSentence(
++  answer: AnalystStructuredAnswer,
++  field: AnalystGroundingFailureField,
++  startOffset: number,
++  endOffset: number
++): AnalystStructuredAnswer | null {
++  switch (field) {
++    case 'directAnswer':
++      return { ...answer, directAnswer: removeSentenceAtOffsets(answer.directAnswer, startOffset, endOffset) };
++    case 'explanation':
++      return { ...answer, explanation: removeSentenceAtOffsets(answer.explanation, startOffset, endOffset) };
++    case 'missingInfoOrAssumptions':
++      return { ...answer, missingInfoOrAssumptions: removeSentenceAtOffsets(answer.missingInfoOrAssumptions, startOffset, endOffset) };
++    case 'practicalNextConsideration':
++      return { ...answer, practicalNextConsideration: removeSentenceAtOffsets(answer.practicalNextConsideration, startOffset, endOffset) };
++    case 'illustrativeAssumptions':
++      return { ...answer, illustrativeAssumptions: removeSentenceAtOffsets(answer.illustrativeAssumptions || '', startOffset, endOffset) };
++    default:
++      return null;
++  }
++}
+ 
+-  if (!validateLabeledNumbersField(answer.practicalNextConsideration, RECOMMENDATION_MARKERS, currencyCode, contextText)) return fail('unmarked_recommendation_figure');
+-  if (!validateLabeledNumbersField(illustrativeText, ILLUSTRATIVE_MARKERS, currencyCode, contextText)) return fail('unmarked_illustrative_figure');
+-  return { grounded: true, reasonCode: null };
++export interface AnalystGroundingFilterResult {
++  /** Surviving answer, or null when nothing safely retainable remains (serve deterministic). */
++  answer: AnalystStructuredAnswer | null;
++  removedClaims: number;
++  removedReasonCodes: AnalystGroundingReasonCode[];
++  /** Null when an answer survived, else the terminal code to report. */
++  reasonCode: AnalystGroundingReasonCode | null;
++}
++
++/**
++ * Claim-level grounding filter. Drops exactly the sentence or figure the
++ * validator rejected and revalidates the remainder with the unchanged strict
++ * rules, so one unsupported clause no longer destroys an otherwise valid
++ * answer. Removal-only: nothing is rewritten, invented, or relaxed, and every
++ * surviving claim passed validation. Returns null when the direct answer is
++ * emptied, no safe location exists, or the remainder still fails.
++ */
++export function filterUngroundedAnalystClaims(
++  answer: AnalystStructuredAnswer,
++  context: Record<string, unknown>
++): AnalystGroundingFilterResult {
++  let current: AnalystStructuredAnswer = { ...answer, relevantFigures: [...answer.relevantFigures] };
++  const removedReasonCodes: AnalystGroundingReasonCode[] = [];
++  let lastReasonCode: AnalystGroundingReasonCode | null = null;
++  for (let iteration = 0; iteration < 25; iteration += 1) {
++    const verdict = validateAnalystResponseGrounding(current, context);
++    if (verdict.grounded) {
++      return { answer: current, removedClaims: removedReasonCodes.length, removedReasonCodes, reasonCode: null };
++    }
++    lastReasonCode = verdict.reasonCode;
++    const location = verdict.location;
++    if (!verdict.reasonCode || !location) {
++      return { answer: null, removedClaims: removedReasonCodes.length, removedReasonCodes, reasonCode: lastReasonCode };
++    }
++    removedReasonCodes.push(verdict.reasonCode);
++    if (location.figureIndex !== undefined) {
++      if (location.figureIndex < 0 || location.figureIndex >= current.relevantFigures.length) {
++        return { answer: null, removedClaims: removedReasonCodes.length, removedReasonCodes, reasonCode: lastReasonCode };
++      }
++      current = { ...current, relevantFigures: current.relevantFigures.filter((_, index) => index !== location.figureIndex) };
++    } else if (location.field !== undefined && location.startOffset !== undefined && location.endOffset !== undefined) {
++      const next = removeFieldSentence(current, location.field, location.startOffset, location.endOffset);
++      if (next === null) {
++        return { answer: null, removedClaims: removedReasonCodes.length, removedReasonCodes, reasonCode: lastReasonCode };
++      }
++      current = next;
++    } else {
++      return { answer: null, removedClaims: removedReasonCodes.length, removedReasonCodes, reasonCode: lastReasonCode };
++    }
++    if (!current.directAnswer.trim()) {
++      return { answer: null, removedClaims: removedReasonCodes.length, removedReasonCodes, reasonCode: lastReasonCode };
++    }
++  }
++  return { answer: null, removedClaims: removedReasonCodes.length, removedReasonCodes, reasonCode: lastReasonCode };
+ }
+ 
+ interface EvidencePoolRecord {
+diff --git a/src/server/analystModelRouter.ts b/src/server/analystModelRouter.ts
+index 014b658..95da09c 100644
+--- a/src/server/analystModelRouter.ts
++++ b/src/server/analystModelRouter.ts
+@@ -59,3 +59,23 @@ export function classifyAnalystTier(input: {
+   }
+   return { tier: 'routine', reason: 'routine_lookup' };
+ }
++
++/** Advanced Analyst attempts may run longer; routine and intermediate keep the configured cap. */
++export const ANALYST_ADVANCED_ATTEMPT_TIMEOUT_MS = 15000;
++/** Time preserved after the attempt for validation, fallback formatting, and response delivery. */
++export const ANALYST_ATTEMPT_START_MARGIN_MS = 500;
++
++/**
++ * Resolves the single-attempt timeout for an Analyst request. Advanced
++ * requests receive up to 15 seconds provided the remaining execution budget
++ * permits it; the result never exceeds the remaining budget minus the safety
++ * margin, so the provider call cannot overrun the enclosing function deadline.
++ */
++export function resolveAnalystAttemptTimeoutMs(
++  tier: AnalystModelTier,
++  configuredAttemptTimeoutMs: number,
++  remainingBudgetMs: number
++): number {
++  const base = tier === 'advanced' ? ANALYST_ADVANCED_ATTEMPT_TIMEOUT_MS : configuredAttemptTimeoutMs;
++  return Math.min(base, Math.max(1, remainingBudgetMs - ANALYST_ATTEMPT_START_MARGIN_MS));
++}
+diff --git a/src/server/app.ts b/src/server/app.ts
+index 8863b5c..58426ea 100644
+--- a/src/server/app.ts
++++ b/src/server/app.ts
+@@ -6,6 +6,7 @@ import {
+   executeGeminiWithFallback,
+   ANALYST_MODEL,
+   executeGeminiOnce,
++  getAnalystThinkingLevel,
+   GeminiExecutionError,
+   GeminiStructuredResponseError,
+   getGeminiClient,
+@@ -28,10 +29,24 @@ import {
+   type WorkspaceSnapshotInput,
+ } from './financialContextService.ts';
+ import { AI_ANALYST_UNAVAILABLE_NOTICE, buildDeterministicAnalystAnswer, classifyAnalystIntent, formatDeterministicAnalystAnswer, formatUnavailableAnalystAnswer, isAmbiguousAnalystFollowUp, resolveAnalystQuestion } from './deterministicAnalyst.ts';
+-import { buildAnalystMetricEvidence, isAnalystResponseGrounded as isStructuredAnalystResponseGrounded, normalizeGroundedAnalystEvidence, normalizeGroundedAnalystFigures, truncateAnalystProseToSentence, validateAnalystResponseGrounding as validateStructuredAnalystResponseGrounding } from './analystGrounding.ts';
+-import { classifyAnalystTier } from './analystModelRouter.ts';
++import { buildAnalystMetricEvidence, filterUngroundedAnalystClaims, isAnalystResponseGrounded as isStructuredAnalystResponseGrounded, normalizeGroundedAnalystEvidence, normalizeGroundedAnalystFigures, truncateAnalystProseToSentence, validateAnalystResponseGrounding as validateStructuredAnalystResponseGrounding } from './analystGrounding.ts';
++import { classifyAnalystTier, resolveAnalystAttemptTimeoutMs } from './analystModelRouter.ts';
+ import { buildAnalystPromptPack } from './analystPromptContext.ts';
+ export { isAnalystResponseGrounded } from './analystGrounding.ts';
++
++/**
++ * Causal-language guardrails for the Analyst system prompt. Rejected responses
++ * show the model links verified figures to invented events ("due to an early
++ * festive season inventory buildup"); these lines require observation wording
++ * and explicit uncertainty instead. The grounding validator is unchanged.
++ */
++export const ANALYST_CAUSAL_GUARDRAILS: string[] = [
++  'Never link a recorded figure to an event or reason using because, due to, caused by, driven by, or as a result of unless period comparison evidence establishes that link. State each verified figure as an observation instead, then say the records do not establish why.',
++  'When the owner asks why and the records show amounts but no cause, say plainly that the cause is not established and give only the verified figures. Never invent seasonal events, business decisions, or customer behavior to fill the gap.',
++  'Keep observed facts and possible explanations in separate sentences. Mark any explanation the records do not establish with explicit uncertainty in the same sentence.',
++  'Structure explanations in three layers: first the verified financial observations with exact figures, then only relationships the records directly establish, then possible explanations clearly marked as not established by the records.',
++  'Never present an inferred business event, customer action, seasonal factor, or management decision as established fact. When the cause is unknown, say so explicitly instead of choosing the most plausible story.',
++];
+ import {
+   buildExtractionPromptContext,
+   normalizeAndValidateExtractedEntry,
+@@ -523,6 +538,7 @@ export function createApiApp(): express.Express {
+       // it can plausibly finish. A timeout or failure serves the deterministic summary.
+       const geminiDeadlineAtMs = responseDeadlineAtMs - 1_500;
+       const analystAttemptTimeoutMs = getGeminiConfig().attemptTimeoutMs;
++      const analystThinkingLevel = getAnalystThinkingLevel(ANALYST_MODEL);
+       if (geminiDeadlineAtMs - Date.now() <= analystAttemptTimeoutMs + 500) {
+         console.info('[Analyst] Deterministic response: insufficient AI budget', JSON.stringify({
+           ledgerDurationMs,
+@@ -576,6 +592,7 @@ export function createApiApp(): express.Express {
+         'coverageNotes discloses any sampled or omitted evidence; stated totals always cover all records in scope.',
+         'Do not state a cause from a large amount alone. Only describe causal contribution when explicitly supported by period comparison evidence. If the records establish amounts but not a cause, say the cause is not established.',
+         'Never assert calendar-month figures (for example "in June alone") for a rolling window; describe only the exact selected window dates. Never invent a causal explanation of who caused a change or why beyond what period comparison evidence establishes.',
++        ...ANALYST_CAUSAL_GUARDRAILS,
+         'For recommendations, suggest practical next steps supported by current records and never promise improvement. For requests to explain again, use simpler everyday language and re-check all figures against the current context.',
+         'Do not claim that the business records are complete just because processing succeeded. State only tracked data-quality findings and explain that completeness against real-world activity cannot be verified from the ledger alone.',
+         'Distinguish invoice sales from money collected, unpaid invoices from money received, supplier bills from expenses already paid, and cash movement from profit. Do not state a cause or recommendation unless the supplied records support it; describe observed changes and qualify what cannot be confirmed.',
+@@ -635,8 +652,8 @@ export function createApiApp(): express.Express {
+               systemInstruction,
+               responseMimeType: 'application/json',
+               maxOutputTokens: analystMaxOutputTokens,
+-              ...(supportsThinkingLevel(modelName)
+-                ? { thinkingConfig: { thinkingLevel: ThinkingLevel.LOW } }
++              ...(analystThinkingLevel
++                ? { thinkingConfig: { thinkingLevel: analystThinkingLevel } }
+                 : {}),
+               responseSchema: {
+                 type: Type.OBJECT,
+@@ -718,18 +735,25 @@ export function createApiApp(): express.Express {
+           }).then((response) => {
+             const parsed = parseAnalystStructuredResponse(response);
+             attemptMetadata.set(parsed.providerMetadata);
+-            const groundingVerdict = validateStructuredAnalystResponseGrounding(parsed.answer, scopedContext);
+-            if (!groundingVerdict.grounded) {
+-              throw new GeminiStructuredResponseError('grounding_validation_failed', parsed.providerMetadata, groundingVerdict.reasonCode ?? undefined);
++            const filtered = filterUngroundedAnalystClaims(parsed.answer, scopedContext);
++            if (!filtered.answer) {
++              throw new GeminiStructuredResponseError('grounding_validation_failed', parsed.providerMetadata, filtered.reasonCode ?? undefined);
++            }
++            if (filtered.removedClaims > 0) {
++              console.info('[Analyst] Grounding filter removed unsupported claims', JSON.stringify({
++                removedClaims: filtered.removedClaims,
++                removedReasonCodes: filtered.removedReasonCodes,
++              }));
+             }
+-            return parsed.answer;
++            return filtered.answer;
+           });
+         },
+         ANALYST_MODEL,
+         {
+           operation: 'analyst',
+           deadlineAtMs: geminiDeadlineAtMs,
+-          attemptTimeoutMs: analystAttemptTimeoutMs,
++          attemptTimeoutMs: resolveAnalystAttemptTimeoutMs(tierClassification.tier, analystAttemptTimeoutMs, geminiDeadlineAtMs - Date.now()),
++          thinkingLevelLabel: analystThinkingLevel ?? 'off',
+           // Exactly one provider attempt: no retries and no fallback model.
+           onAttemptDiagnostic: (event) => console.info('[Analyst] Model attempt', JSON.stringify({
+             ...event,
+diff --git a/src/server/geminiClient.ts b/src/server/geminiClient.ts
+index 3378569..7de73c8 100644
+--- a/src/server/geminiClient.ts
++++ b/src/server/geminiClient.ts
+@@ -1,4 +1,4 @@
+-import { GoogleGenAI, type GenerateContentConfig } from '@google/genai';
++import { GoogleGenAI, ThinkingLevel, type GenerateContentConfig } from '@google/genai';
+ import type { AnalystGroundingReasonCode } from '../types/finance.ts';
+ import { truncateAnalystProseToSentence } from './analystGrounding.ts';
+ 
+@@ -715,6 +715,8 @@ export interface RetryExecutionOptions {
+   operation?: string;
+   logger?: GeminiLogger;
+   modelName?: string;
++  /** Overrides the reported thinking-level label; defaults to the LOW/off heuristic below. */
++  thinkingLevelLabel?: string;
+   onAttemptDiagnostic?: (event: {
+     operation: string;
+     model: string;
+@@ -805,7 +807,7 @@ export async function executeWithRetry<T>(
+           durationMs: Math.max(0, nowFn() - attemptStartedAt),
+           outcome: 'success',
+           statusCode: 200,
+-          thinkingLevel: isThinkingEnabledForModel(options.modelName ?? '') ? 'LOW' : 'off',
++          thinkingLevel: options.thinkingLevelLabel ?? (isThinkingEnabledForModel(options.modelName ?? '') ? 'LOW' : 'off'),
+           timeoutMs: callTimeoutMs,
+         });
+       } catch { /* Diagnostics must never interrupt an AI request. */ }
+@@ -822,7 +824,7 @@ export async function executeWithRetry<T>(
+           outcome: 'failure',
+           statusCode: classified.status,
+           failureCategory: classified.category,
+-          thinkingLevel: isThinkingEnabledForModel(options.modelName ?? '') ? 'LOW' : 'off',
++          thinkingLevel: options.thinkingLevelLabel ?? (isThinkingEnabledForModel(options.modelName ?? '') ? 'LOW' : 'off'),
+           ...(err instanceof GeminiStructuredResponseError
+             ? {
+               failureReasonCode: err.reason,
+@@ -995,6 +997,18 @@ export async function executeGeminiWithFallback<T>(
+   }
+ }
+ 
++/**
++ * Thinking allocation for Analyst requests. MINIMAL is officially supported by
++ * gemini-3.1-flash-lite and verified live: it holds thinking near zero tokens
++ * where LOW spiked past 1,100 and truncated answers with MAX_TOKENS. Returns
++ * null when thinking is disabled for the model, in which case the caller omits
++ * thinkingConfig. Other AI endpoints keep their own configuration.
++ */
++export function getAnalystThinkingLevel(modelName: string, env: NodeJS.ProcessEnv = process.env): ThinkingLevel | null {
++  if (!isThinkingEnabledForModel(modelName, env)) return null;
++  return ThinkingLevel.MINIMAL;
++}
++
+ export interface GeminiSingleAttemptResult<T> {
+   result: T;
+   modelUsed: string;

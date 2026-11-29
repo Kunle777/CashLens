@@ -211,10 +211,15 @@ function containsMarker(sentence: string, markers: RegExp[]): boolean {
   return markers.some((pattern) => pattern.test(sentence));
 }
 
-function sentenceAround(value: string, offset: number): string {
+function sentenceSpanAround(value: string, offset: number): { start: number; end: number } {
   const sentenceStart = Math.max(value.lastIndexOf('.', offset), value.lastIndexOf('!', offset), value.lastIndexOf('?', offset), value.lastIndexOf('\n', offset)) + 1;
   const sentenceEndCandidates = ['.', '!', '?', '\n'].map((mark) => value.indexOf(mark, offset)).filter((index) => index >= 0);
-  return value.slice(sentenceStart, sentenceEndCandidates.length ? Math.min(...sentenceEndCandidates) : value.length);
+  return { start: sentenceStart, end: sentenceEndCandidates.length ? Math.min(...sentenceEndCandidates) : value.length };
+}
+
+function sentenceAround(value: string, offset: number): string {
+  const span = sentenceSpanAround(value, offset);
+  return value.slice(span.start, span.end);
 }
 
 const MONEY_PRESENCE_PATTERN = /(?:\bNGN\b|₦|\$)\s*[+-]?\d[\d,]*(?:\.\d+)?\s*[kmb]?|\b[+-]?\d{1,3}(?:,\d{3})+(?:\.\d+)?\b|\b[+-]?\d+(?:\.\d+)?\s*[kmb]\b/i;
@@ -310,10 +315,14 @@ function validateLabeledNumbersField(
   markers: RegExp[],
   currencyCode: string,
   contextText: string
-): boolean {
-  if (!field) return true;
+): { ok: true } | { ok: false; start: number; end: number } {
+  if (!field) return { ok: true };
   const sentences = field.split(/(?<=[.!?\n])\s+/);
+  let cursor = 0;
   for (const sentence of sentences) {
+    const start = field.indexOf(sentence, cursor);
+    cursor = start + sentence.length;
+    const failed = { ok: false as const, start, end: start + sentence.length };
     const hasMoney = MONEY_PRESENCE_PATTERN.test(sentence);
     const hasPercentage = PERCENTAGE_PRESENCE_PATTERN.test(sentence);
     const dateMatches = sentence.match(/\b\d{4}-\d{2}-\d{2}\b/g) || [];
@@ -321,12 +330,12 @@ function validateLabeledNumbersField(
     if (!hasMoney && !hasPercentage && unknownDates.length === 0) continue;
     if (hasMoney) {
       for (const entry of extractSentenceMoneyAmounts(sentence)) {
-        if (!currencyClaimMatchesContext(entry.raw, currencyCode)) return false;
+        if (!currencyClaimMatchesContext(entry.raw, currencyCode)) return failed;
       }
     }
-    if (!containsMarker(sentence, markers)) return false;
+    if (!containsMarker(sentence, markers)) return failed;
   }
-  return true;
+  return { ok: true };
 }
 
 const CLAIM_METRIC_PATTERNS: Array<{ ids: string[]; pattern: RegExp }> = [
@@ -376,13 +385,13 @@ function claimIdsNearOffset(value: string, offset: number, evidence: AnalystMetr
 
 const ORDINARY_WORD_MONTHS = new Set(['May', 'March']);
 
-function hasWrongMonthOnlyLabel(answerText: string, startDate: string, endDate: string): boolean {
+function hasWrongMonthOnlyLabel(answerText: string, startDate: string, endDate: string): { matched: boolean; start: number; end: number } {
   const months = ['January', 'February', 'March', 'April', 'May', 'June', 'July', 'August', 'September', 'October', 'November', 'December'];
   const [startYear, startMonth, startDay] = startDate.split('-').map(Number);
   const [endYear, endMonth, endDay] = endDate.split('-').map(Number);
   const fullMonth = startYear === endYear && startMonth === endMonth && startDay === 1 &&
     endDay === new Date(Date.UTC(endYear, endMonth, 0)).getUTCDate();
-  if (fullMonth) return false;
+  if (fullMonth) return { matched: false, start: 0, end: 0 };
   for (const month of months) {
     const expression = new RegExp(`\\b${month}(?:\\s+\\d{4})?\\b`, 'gi');
     for (const match of answerText.matchAll(expression)) {
@@ -394,13 +403,13 @@ function hasWrongMonthOnlyLabel(answerText: string, startDate: string, endDate: 
       if (/\b\d{1,2}\b/.test(nearby)) continue;
       const sentence = sentenceAround(answerText, match.index ?? 0);
       if (!MONEY_PRESENCE_PATTERN.test(sentence) && !PERCENTAGE_PRESENCE_PATTERN.test(sentence)) continue;
-      return true;
+      return { matched: true, start: match.index ?? 0, end: (match.index ?? 0) + match[0].length };
     }
   }
-  return false;
+  return { matched: false, start: 0, end: 0 };
 }
 
-function unsupportedCausalClaim(answerText: string, evidence: AnalystMetricEvidence[]): boolean {
+function unsupportedCausalClaim(answerText: string, evidence: AnalystMetricEvidence[]): { matched: boolean; start: number; end: number } {
   const causal = /\b(?:because|due to|caus(?:e|es|ed|ing)(?: by)?|driven by|as a result of|resulted from|contributed to)\b/gi;
   for (const match of answerText.matchAll(causal)) {
     const tail = answerText.slice((match.index ?? 0) + match[0].length).split(/[.!?\n]/, 1)[0] || '';
@@ -413,15 +422,36 @@ function unsupportedCausalClaim(answerText: string, evidence: AnalystMetricEvide
     const categoryContribution = /\bcontributed to\b/i.test(match[0] + tail) &&
       evidence.some((item) => item.metricId.startsWith('expense_category.current:') &&
         item.label && tail.toLowerCase().includes(item.label.toLowerCase()));
-    if (!categoryContribution) return true;
+    if (!categoryContribution) return { matched: true, start: match.index ?? 0, end: (match.index ?? 0) + match[0].length };
   }
-  return false;
+  return { matched: false, start: 0, end: 0 };
+}
+
+export type AnalystGroundingFailureField =
+  | 'directAnswer'
+  | 'explanation'
+  | 'missingInfoOrAssumptions'
+  | 'practicalNextConsideration'
+  | 'illustrativeAssumptions';
+
+/**
+ * Locates the exact claim that failed validation using field names and
+ * character offsets only. Privacy-safe: carries no claim text, amounts,
+ * counterparties, or other financial PII.
+ */
+export interface AnalystGroundingFailureLocation {
+  field?: AnalystGroundingFailureField;
+  startOffset?: number;
+  endOffset?: number;
+  figureIndex?: number;
 }
 
 export interface AnalystGroundingVerdict {
   grounded: boolean;
   /** Names the failed check when grounded is false; null when grounded. Privacy-safe: no claim text or PII. */
   reasonCode: AnalystGroundingReasonCode | null;
+  /** Locates the offending claim for safe sentence-level filtering; null when grounded. */
+  location: AnalystGroundingFailureLocation | null;
 }
 
 /** Boolean wrapper preserved for existing callers; prefer validateAnalystResponseGrounding for diagnostics. */
@@ -437,7 +467,7 @@ export function validateAnalystResponseGrounding(
   answer: AnalystStructuredAnswer,
   context: Record<string, unknown>
 ): AnalystGroundingVerdict {
-  const fail = (reasonCode: AnalystGroundingReasonCode): AnalystGroundingVerdict => ({ grounded: false, reasonCode });
+  const fail = (reasonCode: AnalystGroundingReasonCode, location: AnalystGroundingFailureLocation | null = null): AnalystGroundingVerdict => ({ grounded: false, reasonCode, location });
   const evidence = buildAnalystMetricEvidence(context);
   const period = asObject(context.resolvedPeriod);
   const start = asText(period.startDate);
@@ -448,25 +478,32 @@ export function validateAnalystResponseGrounding(
   const currencyCode = asText(asObject(context.business).currency) || 'NGN';
   const selectedIds = new Set<string>();
 
-  for (const figure of answer.relevantFigures) {
+  for (const [figureIndex, figure] of answer.relevantFigures.entries()) {
     const metricId = figure.metricId || '';
     const source = evidence.find((item) => item.metricId === metricId);
-    if (!source) return fail('relevant_figure_unknown_metric');
+    if (!source) return fail('relevant_figure_unknown_metric', { figureIndex });
     if (!sameValue(figure.value, source) ||
-      figure.periodStartDate !== source.periodStartDate || figure.periodEndDate !== source.periodEndDate) return fail('relevant_figure_value_mismatch');
-    if (source.denominatorMetricId && !evidence.some((item) => item.metricId === source.denominatorMetricId)) return fail('relevant_figure_denominator_missing');
-    if (source.deltaMetricId && !evidence.some((item) => item.metricId === source.deltaMetricId)) return fail('relevant_figure_delta_missing');
-    if (source.shareOfMetricId && !evidence.some((item) => item.metricId === source.shareOfMetricId)) return fail('relevant_figure_denominator_missing');
+      figure.periodStartDate !== source.periodStartDate || figure.periodEndDate !== source.periodEndDate) return fail('relevant_figure_value_mismatch', { figureIndex });
+    if (source.denominatorMetricId && !evidence.some((item) => item.metricId === source.denominatorMetricId)) return fail('relevant_figure_denominator_missing', { figureIndex });
+    if (source.deltaMetricId && !evidence.some((item) => item.metricId === source.deltaMetricId)) return fail('relevant_figure_delta_missing', { figureIndex });
+    if (source.shareOfMetricId && !evidence.some((item) => item.metricId === source.shareOfMetricId)) return fail('relevant_figure_denominator_missing', { figureIndex });
     selectedIds.add(metricId);
   }
 
   const illustrativeText = answer.illustrativeAssumptions || '';
-  const verifiedFields = [answer.directAnswer, answer.explanation, answer.missingInfoOrAssumptions];
+  const verifiedEntries = [
+    ['directAnswer', answer.directAnswer],
+    ['explanation', answer.explanation],
+    ['missingInfoOrAssumptions', answer.missingInfoOrAssumptions],
+  ] as const;
+  const verifiedFields = verifiedEntries.map(([, text]) => text);
   const verifiedText = verifiedFields.join(' ');
-  if (hasWrongMonthOnlyLabel(verifiedText, start, end)) return fail('unsupported_month_label');
-  if (unsupportedCausalClaim(verifiedText, evidence)) return fail('unsupported_causal_claim');
-  const datesInAnswer = verifiedText.match(/\b\d{4}-\d{2}-\d{2}\b/g) || [];
-  if (datesInAnswer.some((date) => !contextText.includes(date))) return fail('unsupported_date');
+  const monthOffence = hasWrongMonthOnlyLabel(verifiedText, start, end);
+  if (monthOffence.matched) return fail('unsupported_month_label', fieldLocationForJoinedOffset(verifiedEntries, monthOffence.start, monthOffence.end));
+  const causalOffence = unsupportedCausalClaim(verifiedText, evidence);
+  if (causalOffence.matched) return fail('unsupported_causal_claim', fieldLocationForJoinedOffset(verifiedEntries, causalOffence.start, causalOffence.end));
+  const unsupportedDate = [...verifiedText.matchAll(/\b\d{4}-\d{2}-\d{2}\b/g)].find((match) => !contextText.includes(match[0]));
+  if (unsupportedDate) return fail('unsupported_date', fieldLocationForJoinedOffset(verifiedEntries, unsupportedDate.index ?? 0, (unsupportedDate.index ?? 0) + unsupportedDate[0].length));
 
   const excludedAmounts = buildExcludedAmountEvidence(context);
   const anomalyAmounts = buildAnomalyAmountEvidence(context);
@@ -476,7 +513,7 @@ export function validateAnalystResponseGrounding(
     /\(?\b([+\-\u2212]?\d{1,3}(?:,\d{3})+(?:\.\d+)?)\b\)?/g,
     /\b([+-]?\d+(?:\.\d+)?)\s*([kmb])\b/gi,
   ];
-  for (const field of verifiedFields) {
+  for (const [fieldName, field] of verifiedEntries) {
     for (const pattern of moneyPatterns) {
       for (const match of field.matchAll(pattern)) {
         const index = match.index ?? 0;
@@ -484,7 +521,7 @@ export function validateAnalystResponseGrounding(
           match[2]?.toLowerCase() === 'k' ? 1_000 : match[2]?.toLowerCase() === 'm' ? 1_000_000 : match[2]?.toLowerCase() === 'b' ? 1_000_000_000 : 1
         );
         const amount = applyMoneySign(match[0], magnitude);
-        if (!currencyClaimMatchesContext(match[0], currencyCode)) return fail('currency_mismatch');
+        if (!currencyClaimMatchesContext(match[0], currencyCode)) return fail('currency_mismatch', { field: fieldName, startOffset: index, endOffset: index + match[0].length });
         const ids = claimIdsNearOffset(field, index, evidence);
         const metricMatch = ids.some((id) => {
           const source = evidence.find((item) => item.metricId === id);
@@ -494,71 +531,195 @@ export function validateAnalystResponseGrounding(
         const sentence = sentenceAround(field, index);
         if (sentenceAllowsExcludedAmount(sentence, amount, excludedAmounts)) continue;
         if (sentenceAllowsAnomalyAmount(sentence, amount, anomalyAmounts)) continue;
-        if (ids.length === 0) return fail('money_missing_attribution');
+        if (ids.length === 0) return fail('money_missing_attribution', { field: fieldName, startOffset: index, endOffset: index + match[0].length });
         const attributedValueMatches = ids.some((id) => {
           const source = evidence.find((item) => item.metricId === id);
           return source?.unit === 'NGN' && Math.abs((parseNumeric(source.value, 'NGN') ?? NaN) - amount) < 0.005;
         });
-        if (!attributedValueMatches) return fail('money_value_mismatch');
-        return fail('money_missing_citation');
+        if (!attributedValueMatches) return fail('money_value_mismatch', { field: fieldName, startOffset: index, endOffset: index + match[0].length });
+        return fail('money_missing_citation', { field: fieldName, startOffset: index, endOffset: index + match[0].length });
       }
     }
   }
 
   const percentagePattern = /\b([+-]?\d+(?:\.\d+)?)%/g;
-  for (const field of verifiedFields) {
+  for (const [fieldName, field] of verifiedEntries) {
     for (const match of field.matchAll(percentagePattern)) {
       const index = match.index ?? 0;
       const percentage = Number(match[1]);
       if (!claimIdsNearOffset(field, index, evidence).some((id) => {
         const source = evidence.find((item) => item.metricId === id && item.unit === 'percent');
         return Boolean(source && selectedIds.has(id) && sameValue(match[0], source) && source.denominatorMetricId && (source.deltaMetricId || source.shareOfMetricId));
-      })) return fail('ungrounded_percentage');
-      if (!Number.isFinite(percentage)) return fail('nonfinite_percentage');
+      })) return fail('ungrounded_percentage', { field: fieldName, startOffset: index, endOffset: index + match[0].length });
+      if (!Number.isFinite(percentage)) return fail('nonfinite_percentage', { field: fieldName, startOffset: index, endOffset: index + match[0].length });
     }
   }
 
   const text = answer.directAnswer.toLowerCase();
-  if (/\b(?:invoice sales|sales recorded through invoices|recorded sales)\b.{0,45}\b(?:increased|rose|grew|went up|decreased|fell|dropped)\b/i.test(text)) {
+  const invoiceTrend = /\b(?:invoice sales|sales recorded through invoices|recorded sales)\b.{0,45}\b(?:increased|rose|grew|went up|decreased|fell|dropped)\b/i.exec(text);
+  if (invoiceTrend) {
+    const trendLocation: AnalystGroundingFailureLocation = { field: 'directAnswer', startOffset: invoiceTrend.index, endOffset: invoiceTrend.index + invoiceTrend[0].length };
     const current = evidence.find((item) => item.metricId === 'invoice_sales.current');
     const previous = evidence.find((item) => item.metricId === 'invoice_sales.previous');
-    if (!current || !previous) return fail('unsupported_trend_invoice_sales');
+    if (!current || !previous) return fail('unsupported_trend_invoice_sales', trendLocation);
     const delta = (parseNumeric(current.value, 'NGN') ?? 0) - (parseNumeric(previous.value, 'NGN') ?? 0);
-    if (/\b(?:increased|rose|grew|went up)\b/i.test(text) && delta <= 0) return fail('unsupported_trend_invoice_sales');
-    if (/\b(?:decreased|fell|dropped)\b/i.test(text) && delta >= 0) return fail('unsupported_trend_invoice_sales');
+    if (/\b(?:increased|rose|grew|went up)\b/i.test(text) && delta <= 0) return fail('unsupported_trend_invoice_sales', trendLocation);
+    if (/\b(?:decreased|fell|dropped)\b/i.test(text) && delta >= 0) return fail('unsupported_trend_invoice_sales', trendLocation);
   }
-  if (/\b(?:expenses? paid|paid expenses)\b.{0,45}\b(?:increased|rose|grew|went up|decreased|fell|dropped)\b/i.test(text)) {
+  const expensesTrend = /\b(?:expenses? paid|paid expenses)\b.{0,45}\b(?:increased|rose|grew|went up|decreased|fell|dropped)\b/i.exec(text);
+  if (expensesTrend) {
+    const trendLocation: AnalystGroundingFailureLocation = { field: 'directAnswer', startOffset: expensesTrend.index, endOffset: expensesTrend.index + expensesTrend[0].length };
     const current = evidence.find((item) => item.metricId === 'expenses_paid.current');
     const previous = evidence.find((item) => item.metricId === 'expenses_paid.previous');
-    if (!current || !previous) return fail('unsupported_trend_expenses');
+    if (!current || !previous) return fail('unsupported_trend_expenses', trendLocation);
     const delta = (parseNumeric(current.value, 'NGN') ?? 0) - (parseNumeric(previous.value, 'NGN') ?? 0);
-    if (/\b(?:increased|rose|grew|went up)\b/i.test(text) && delta <= 0) return fail('unsupported_trend_expenses');
-    if (/\b(?:decreased|fell|dropped)\b/i.test(text) && delta >= 0) return fail('unsupported_trend_expenses');
+    if (/\b(?:increased|rose|grew|went up)\b/i.test(text) && delta <= 0) return fail('unsupported_trend_expenses', trendLocation);
+    if (/\b(?:decreased|fell|dropped)\b/i.test(text) && delta >= 0) return fail('unsupported_trend_expenses', trendLocation);
   }
-  if (/\b(?:cash collected|cash collections?|money received)\b.{0,45}\b(?:increased|rose|grew|went up|decreased|fell|dropped)\b/i.test(text)) {
+  const collectionsTrend = /\b(?:cash collected|cash collections?|money received)\b.{0,45}\b(?:increased|rose|grew|went up|decreased|fell|dropped)\b/i.exec(text);
+  if (collectionsTrend) {
+    const trendLocation: AnalystGroundingFailureLocation = { field: 'directAnswer', startOffset: collectionsTrend.index, endOffset: collectionsTrend.index + collectionsTrend[0].length };
     const current = evidence.find((item) => item.metricId === 'cash_collections.current');
     const previous = evidence.find((item) => item.metricId === 'cash_collections.previous');
-    if (!current || !previous) return fail('unsupported_trend_collections');
+    if (!current || !previous) return fail('unsupported_trend_collections', trendLocation);
     const delta = (parseNumeric(current.value, 'NGN') ?? 0) - (parseNumeric(previous.value, 'NGN') ?? 0);
-    if (/\b(?:increased|rose|grew|went up)\b/i.test(text) && delta <= 0) return fail('unsupported_trend_collections');
-    if (/\b(?:decreased|fell|dropped)\b/i.test(text) && delta >= 0) return fail('unsupported_trend_collections');
+    if (/\b(?:increased|rose|grew|went up)\b/i.test(text) && delta <= 0) return fail('unsupported_trend_collections', trendLocation);
+    if (/\b(?:decreased|fell|dropped)\b/i.test(text) && delta >= 0) return fail('unsupported_trend_collections', trendLocation);
   }
-  if (/\bcash position\b.{0,45}\b(?:reducing|falling|declining|going down|decreased|fell|dropped)\b/i.test(text)) {
+  const cashPositionTrend = /\bcash position\b.{0,45}\b(?:reducing|falling|declining|going down|decreased|fell|dropped)\b/i.exec(text);
+  if (cashPositionTrend) {
     const movement = evidence.find((item) => item.metricId === 'cash_movement.current');
-    if (!movement || (parseNumeric(movement.value, 'NGN') ?? 0) >= 0) return fail('unsupported_trend_cash_position');
+    if (!movement || (parseNumeric(movement.value, 'NGN') ?? 0) >= 0) return fail('unsupported_trend_cash_position', { field: 'directAnswer', startOffset: cashPositionTrend.index, endOffset: cashPositionTrend.index + cashPositionTrend[0].length });
   }
-  if (/\b(?:receivables?|customers? (?:still )?owe|unpaid customer invoices?|payables?|unpaid supplier bills?|supplier obligations?)\b.{0,45}\b(?:increased|rose|grew|went up|decreased|fell(?!\s+due\b)|dropped)\b/i.test(text)) return fail('unsupported_trend_snapshot');
-  if (/\bexpenses? paid\b.{0,60}\b(?:exceed(?:s|ed)?|more than)\b.{0,40}\bcash collected\b/i.test(text)) {
+  const snapshotTrend = /\b(?:receivables?|customers? (?:still )?owe|unpaid customer invoices?|payables?|unpaid supplier bills?|supplier obligations?)\b.{0,45}\b(?:increased|rose|grew|went up|decreased|fell(?!\s+due\b)|dropped)\b/i.exec(text);
+  if (snapshotTrend) return fail('unsupported_trend_snapshot', { field: 'directAnswer', startOffset: snapshotTrend.index, endOffset: snapshotTrend.index + snapshotTrend[0].length });
+  const exceedClaim = /\bexpenses? paid\b.{0,60}\b(?:exceed(?:s|ed)?|more than)\b.{0,40}\bcash collected\b/i.exec(text);
+  if (exceedClaim) {
     const paid = evidence.find((item) => item.metricId === 'expenses_paid.current');
     const collected = evidence.find((item) => item.metricId === 'cash_collections.current');
-    if (!paid || !collected || (parseNumeric(paid.value, 'NGN') ?? 0) <= (parseNumeric(collected.value, 'NGN') ?? 0)) return fail('unsupported_expenses_exceed_collections');
+    if (!paid || !collected || (parseNumeric(paid.value, 'NGN') ?? 0) <= (parseNumeric(collected.value, 'NGN') ?? 0)) return fail('unsupported_expenses_exceed_collections', { field: 'directAnswer', startOffset: exceedClaim.index, endOffset: exceedClaim.index + exceedClaim[0].length });
   }
+  const advisoryEntries = [...verifiedEntries, ['practicalNextConsideration', answer.practicalNextConsideration], ['illustrativeAssumptions', illustrativeText]] as const;
   const advisoryText = [verifiedText, answer.practicalNextConsideration, illustrativeText].join(' ');
-  if (/customers? (?:delayed|stopped|increased|reduced|failed to pay)|suppliers? (?:raised|increased|reduced) prices|prices? (?:rose|increased|fell) because/i.test(advisoryText)) return fail('unsupported_advisory_causal');
+  const advisoryOffence = /customers? (?:delayed|stopped|increased|reduced|failed to pay)|suppliers? (?:raised|increased|reduced) prices|prices? (?:rose|increased|fell) because/i.exec(advisoryText);
+  if (advisoryOffence) return fail('unsupported_advisory_causal', fieldLocationForJoinedOffset(advisoryEntries, advisoryOffence.index, advisoryOffence.index + advisoryOffence[0].length));
 
-  if (!validateLabeledNumbersField(answer.practicalNextConsideration, RECOMMENDATION_MARKERS, currencyCode, contextText)) return fail('unmarked_recommendation_figure');
-  if (!validateLabeledNumbersField(illustrativeText, ILLUSTRATIVE_MARKERS, currencyCode, contextText)) return fail('unmarked_illustrative_figure');
-  return { grounded: true, reasonCode: null };
+  const recommendationCheck = validateLabeledNumbersField(answer.practicalNextConsideration, RECOMMENDATION_MARKERS, currencyCode, contextText);
+  if (!recommendationCheck.ok) return fail('unmarked_recommendation_figure', { field: 'practicalNextConsideration', startOffset: recommendationCheck.start, endOffset: recommendationCheck.end });
+  const illustrativeCheck = validateLabeledNumbersField(illustrativeText, ILLUSTRATIVE_MARKERS, currencyCode, contextText);
+  if (!illustrativeCheck.ok) return fail('unmarked_illustrative_figure', { field: 'illustrativeAssumptions', startOffset: illustrativeCheck.start, endOffset: illustrativeCheck.end });
+  return { grounded: true, reasonCode: null, location: null };
+}
+
+/**
+ * Maps an offset inside space-joined field text back to the owning field and
+ * field-local offsets. Defensive fallback targets the end of the last field;
+ * even a wrong location cannot produce invalid output because the filter
+ * revalidates after every removal.
+ */
+function fieldLocationForJoinedOffset(
+  entries: ReadonlyArray<readonly [AnalystGroundingFailureField, string]>,
+  joinedStart: number,
+  joinedEnd: number
+): AnalystGroundingFailureLocation {
+  let cursor = 0;
+  for (const [field, text] of entries) {
+    const fieldEnd = cursor + text.length;
+    if (joinedStart >= cursor && joinedStart < fieldEnd) {
+      return { field, startOffset: joinedStart - cursor, endOffset: Math.min(joinedEnd, fieldEnd) - cursor };
+    }
+    cursor = fieldEnd + 1;
+  }
+  const [lastField, lastText] = entries[entries.length - 1];
+  return { field: lastField, startOffset: lastText.length, endOffset: lastText.length };
+}
+
+/** Removes the sentence containing the given span, swallowing its terminator and surrounding whitespace. */
+function removeSentenceAtOffsets(field: string, startOffset: number, endOffset: number): string {
+  const { start } = sentenceSpanAround(field, startOffset);
+  const { end: spanEnd } = sentenceSpanAround(field, endOffset);
+  let end = spanEnd;
+  if (end < field.length && '.!?\n'.includes(field[end])) end += 1;
+  while (end < field.length && /\s/.test(field[end])) end += 1;
+  return (field.slice(0, start) + ' ' + field.slice(end)).replace(/\s+/g, ' ').trim();
+}
+
+function removeFieldSentence(
+  answer: AnalystStructuredAnswer,
+  field: AnalystGroundingFailureField,
+  startOffset: number,
+  endOffset: number
+): AnalystStructuredAnswer | null {
+  switch (field) {
+    case 'directAnswer':
+      return { ...answer, directAnswer: removeSentenceAtOffsets(answer.directAnswer, startOffset, endOffset) };
+    case 'explanation':
+      return { ...answer, explanation: removeSentenceAtOffsets(answer.explanation, startOffset, endOffset) };
+    case 'missingInfoOrAssumptions':
+      return { ...answer, missingInfoOrAssumptions: removeSentenceAtOffsets(answer.missingInfoOrAssumptions, startOffset, endOffset) };
+    case 'practicalNextConsideration':
+      return { ...answer, practicalNextConsideration: removeSentenceAtOffsets(answer.practicalNextConsideration, startOffset, endOffset) };
+    case 'illustrativeAssumptions':
+      return { ...answer, illustrativeAssumptions: removeSentenceAtOffsets(answer.illustrativeAssumptions || '', startOffset, endOffset) };
+    default:
+      return null;
+  }
+}
+
+export interface AnalystGroundingFilterResult {
+  /** Surviving answer, or null when nothing safely retainable remains (serve deterministic). */
+  answer: AnalystStructuredAnswer | null;
+  removedClaims: number;
+  removedReasonCodes: AnalystGroundingReasonCode[];
+  /** Null when an answer survived, else the terminal code to report. */
+  reasonCode: AnalystGroundingReasonCode | null;
+}
+
+/**
+ * Claim-level grounding filter. Drops exactly the sentence or figure the
+ * validator rejected and revalidates the remainder with the unchanged strict
+ * rules, so one unsupported clause no longer destroys an otherwise valid
+ * answer. Removal-only: nothing is rewritten, invented, or relaxed, and every
+ * surviving claim passed validation. Returns null when the direct answer is
+ * emptied, no safe location exists, or the remainder still fails.
+ */
+export function filterUngroundedAnalystClaims(
+  answer: AnalystStructuredAnswer,
+  context: Record<string, unknown>
+): AnalystGroundingFilterResult {
+  let current: AnalystStructuredAnswer = { ...answer, relevantFigures: [...answer.relevantFigures] };
+  const removedReasonCodes: AnalystGroundingReasonCode[] = [];
+  let lastReasonCode: AnalystGroundingReasonCode | null = null;
+  for (let iteration = 0; iteration < 25; iteration += 1) {
+    const verdict = validateAnalystResponseGrounding(current, context);
+    if (verdict.grounded) {
+      return { answer: current, removedClaims: removedReasonCodes.length, removedReasonCodes, reasonCode: null };
+    }
+    lastReasonCode = verdict.reasonCode;
+    const location = verdict.location;
+    if (!verdict.reasonCode || !location) {
+      return { answer: null, removedClaims: removedReasonCodes.length, removedReasonCodes, reasonCode: lastReasonCode };
+    }
+    removedReasonCodes.push(verdict.reasonCode);
+    if (location.figureIndex !== undefined) {
+      if (location.figureIndex < 0 || location.figureIndex >= current.relevantFigures.length) {
+        return { answer: null, removedClaims: removedReasonCodes.length, removedReasonCodes, reasonCode: lastReasonCode };
+      }
+      current = { ...current, relevantFigures: current.relevantFigures.filter((_, index) => index !== location.figureIndex) };
+    } else if (location.field !== undefined && location.startOffset !== undefined && location.endOffset !== undefined) {
+      const next = removeFieldSentence(current, location.field, location.startOffset, location.endOffset);
+      if (next === null) {
+        return { answer: null, removedClaims: removedReasonCodes.length, removedReasonCodes, reasonCode: lastReasonCode };
+      }
+      current = next;
+    } else {
+      return { answer: null, removedClaims: removedReasonCodes.length, removedReasonCodes, reasonCode: lastReasonCode };
+    }
+    if (!current.directAnswer.trim()) {
+      return { answer: null, removedClaims: removedReasonCodes.length, removedReasonCodes, reasonCode: lastReasonCode };
+    }
+  }
+  return { answer: null, removedClaims: removedReasonCodes.length, removedReasonCodes, reasonCode: lastReasonCode };
 }
 
 interface EvidencePoolRecord {

@@ -1,4 +1,4 @@
-import { GoogleGenAI, type GenerateContentConfig } from '@google/genai';
+import { GoogleGenAI, ThinkingLevel, type GenerateContentConfig } from '@google/genai';
 import type { AnalystGroundingReasonCode } from '../types/finance.ts';
 import { truncateAnalystProseToSentence } from './analystGrounding.ts';
 
@@ -715,6 +715,8 @@ export interface RetryExecutionOptions {
   operation?: string;
   logger?: GeminiLogger;
   modelName?: string;
+  /** Overrides the reported thinking-level label; defaults to the LOW/off heuristic below. */
+  thinkingLevelLabel?: string;
   onAttemptDiagnostic?: (event: {
     operation: string;
     model: string;
@@ -805,7 +807,7 @@ export async function executeWithRetry<T>(
           durationMs: Math.max(0, nowFn() - attemptStartedAt),
           outcome: 'success',
           statusCode: 200,
-          thinkingLevel: isThinkingEnabledForModel(options.modelName ?? '') ? 'LOW' : 'off',
+          thinkingLevel: options.thinkingLevelLabel ?? (isThinkingEnabledForModel(options.modelName ?? '') ? 'LOW' : 'off'),
           timeoutMs: callTimeoutMs,
         });
       } catch { /* Diagnostics must never interrupt an AI request. */ }
@@ -822,7 +824,7 @@ export async function executeWithRetry<T>(
           outcome: 'failure',
           statusCode: classified.status,
           failureCategory: classified.category,
-          thinkingLevel: isThinkingEnabledForModel(options.modelName ?? '') ? 'LOW' : 'off',
+          thinkingLevel: options.thinkingLevelLabel ?? (isThinkingEnabledForModel(options.modelName ?? '') ? 'LOW' : 'off'),
           ...(err instanceof GeminiStructuredResponseError
             ? {
               failureReasonCode: err.reason,
@@ -993,6 +995,18 @@ export async function executeGeminiWithFallback<T>(
       throw new GeminiExecutionError(primaryFailure, fallbackFailure);
     }
   }
+}
+
+/**
+ * Thinking allocation for Analyst requests. MINIMAL is officially supported by
+ * gemini-3.1-flash-lite and verified live: it holds thinking near zero tokens
+ * where LOW spiked past 1,100 and truncated answers with MAX_TOKENS. Returns
+ * null when thinking is disabled for the model, in which case the caller omits
+ * thinkingConfig. Other AI endpoints keep their own configuration.
+ */
+export function getAnalystThinkingLevel(modelName: string, env: NodeJS.ProcessEnv = process.env): ThinkingLevel | null {
+  if (!isThinkingEnabledForModel(modelName, env)) return null;
+  return ThinkingLevel.MINIMAL;
 }
 
 export interface GeminiSingleAttemptResult<T> {
