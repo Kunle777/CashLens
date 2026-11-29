@@ -4,7 +4,8 @@ import { GoogleGenAI, ThinkingLevel, Type } from '@google/genai';
 import {
   classifyGeminiError,
   executeGeminiWithFallback,
-  getAnalystModelConfig,
+  ANALYST_MODEL,
+  executeGeminiOnce,
   GeminiExecutionError,
   GeminiStructuredResponseError,
   getGeminiClient,
@@ -26,9 +27,9 @@ import {
   retrieveScopedBusinessLedger,
   type WorkspaceSnapshotInput,
 } from './financialContextService.ts';
-import { buildDeterministicAnalystAnswer, classifyAnalystIntent, formatDeterministicAnalystAnswer, isAmbiguousAnalystFollowUp, resolveAnalystQuestion } from './deterministicAnalyst.ts';
+import { AI_ANALYST_UNAVAILABLE_NOTICE, buildDeterministicAnalystAnswer, classifyAnalystIntent, formatDeterministicAnalystAnswer, formatUnavailableAnalystAnswer, isAmbiguousAnalystFollowUp, resolveAnalystQuestion } from './deterministicAnalyst.ts';
 import { buildAnalystMetricEvidence, isAnalystResponseGrounded as isStructuredAnalystResponseGrounded, normalizeGroundedAnalystEvidence, normalizeGroundedAnalystFigures, truncateAnalystProseToSentence, validateAnalystResponseGrounding as validateStructuredAnalystResponseGrounding } from './analystGrounding.ts';
-import { routeAnalystModel } from './analystModelRouter.ts';
+import { classifyAnalystTier } from './analystModelRouter.ts';
 import { buildAnalystPromptPack } from './analystPromptContext.ts';
 export { isAnalystResponseGrounded } from './analystGrounding.ts';
 import {
@@ -495,8 +496,8 @@ export function createApiApp(): express.Express {
       const deterministic = buildDeterministicAnalystAnswer(scopedContext, contextQuestion);
       deterministicFallback = { answer: deterministic, meta };
       const deterministicResponse = () => res.json({
-        answer: formatDeterministicAnalystAnswer(deterministic),
-        structured: deterministic,
+        answer: formatUnavailableAnalystAnswer(deterministic),
+        structured: { ...deterministic, directAnswer: AI_ANALYST_UNAVAILABLE_NOTICE + '\n\n' + deterministic.directAnswer },
         meta,
         analysisSource: 'deterministic',
       });
@@ -517,12 +518,12 @@ export function createApiApp(): express.Express {
       // Vercel is configured for 30 seconds. Stop application work by 25.5 seconds,
       // leaving 4.5 seconds for platform overhead and a 1.5-second response window
       // inside that deadline. The existing 27-second browser timeout keeps 1.5 seconds
-      // for network delivery. Reserve 7 seconds within the model deadline for fallback.
-      // Each primary attempt is capped at 9.5 seconds; transient retries may use only
-      // time above the fallback reserve, while a timeout immediately yields to fallback.
+      // for network delivery. The single attempt may use the full remaining budget.
+      // The attempt is capped at the configured attempt timeout; only start it when
+      // it can plausibly finish. A timeout or failure serves the deterministic summary.
       const geminiDeadlineAtMs = responseDeadlineAtMs - 1_500;
-      const fallbackReserveMs = 7_000;
-      if (geminiDeadlineAtMs - Date.now() <= fallbackReserveMs + 500) {
+      const analystAttemptTimeoutMs = getGeminiConfig().attemptTimeoutMs;
+      if (geminiDeadlineAtMs - Date.now() <= analystAttemptTimeoutMs + 500) {
         console.info('[Analyst] Deterministic response: insufficient AI budget', JSON.stringify({
           ledgerDurationMs,
           contextDurationMs,
@@ -536,19 +537,19 @@ export function createApiApp(): express.Express {
       const metricEvidence = buildAnalystMetricEvidence(scopedContext);
       const resolvedPeriodForPrompt = (scopedContext.resolvedPeriod || {}) as Record<string, unknown>;
       const conversationHistoryContext = formatAnalystConversationContext(safeHistory);
-      const modelRoute = routeAnalystModel({
+      const tierClassification = classifyAnalystTier({
         question: question.trim(),
         resolvedQuestion: contextQuestion,
         intent: conversationIntent,
         history: safeHistory,
         availableMetricIds: metricEvidence.map((item) => item.metricId),
-        models: getAnalystModelConfig(),
+        // Single-model Analyst: every tier uses ANALYST_MODEL. No model selection here.
       });
-      const analystMaxOutputTokens = getAnalystOutputTokenConfig()[modelRoute.tier];
+      const analystMaxOutputTokens = getAnalystOutputTokenConfig()[tierClassification.tier];
       const promptPack = buildAnalystPromptPack({
         scopedContext,
         metricEvidence,
-        tier: modelRoute.tier,
+        tier: tierClassification.tier,
         question: contextQuestion,
       });
       let ai: GoogleGenAI;
@@ -611,9 +612,9 @@ export function createApiApp(): express.Express {
         promptPreparationMs: Date.now() - promptStartedAt,
         promptBytes,
         requestClass: conversationIntent,
-        routingTier: modelRoute.tier,
-        selectedModel: modelRoute.selectedModel,
-        routeReason: modelRoute.reason,
+        routingTier: tierClassification.tier,
+        selectedModel: ANALYST_MODEL,
+        routeReason: tierClassification.reason,
         maxOutputTokens: analystMaxOutputTokens,
         coverageNotes: promptPack.coverageNotes.length,
         historyTurns: safeHistory.length,
@@ -623,15 +624,10 @@ export function createApiApp(): express.Express {
         recordsEvaluated: meta.recordsEvaluated,
       }));
 
-      const cfg = {
-        ...getGeminiConfig(),
-        defaultModel: modelRoute.selectedModel,
-        fallbackModel: modelRoute.fallbackModel,
-      };
       const modelStartedAt = Date.now();
       const attemptedModels: string[] = [];
       const attemptMetadata = createAttemptMetadataHolder();
-      const execution = await executeGeminiWithFallback(
+      const execution = await executeGeminiOnce(
         (modelName, signal) => {
           attemptedModels.push(modelName);
           attemptMetadata.reset();
@@ -729,14 +725,12 @@ export function createApiApp(): express.Express {
             return parsed.answer;
           });
         },
-        cfg,
+        ANALYST_MODEL,
         {
           operation: 'analyst',
           deadlineAtMs: geminiDeadlineAtMs,
-          fallbackReserveMs,
-          // The router's second tier is the only recovery attempt for an Analyst request.
-          maxRetries: 0,
-          retryTimeouts: false,
+          attemptTimeoutMs: analystAttemptTimeoutMs,
+          // Exactly one provider attempt: no retries and no fallback model.
           onAttemptDiagnostic: (event) => console.info('[Analyst] Model attempt', JSON.stringify({
             ...event,
             providerMetadata: resolveAttemptDiagnosticMetadata(event.providerMetadata, attemptMetadata),
@@ -780,11 +774,11 @@ export function createApiApp(): express.Express {
         promptBytes,
         outputBytes: Buffer.byteLength(JSON.stringify(boundedStructured), 'utf8'),
         requestClass: conversationIntent,
-        routingTier: modelRoute.tier,
-        selectedModel: modelRoute.selectedModel,
+        routingTier: tierClassification.tier,
+        selectedModel: ANALYST_MODEL,
         attemptedModels,
         successfulModel: execution.modelUsed,
-        usedFallback: execution.usedFallback,
+        usedFallback: false,
         evidenceDropped: droppedEvidenceCount,
         responseValidation: 'passed',
         recordsEvaluated: meta.recordsEvaluated,
@@ -806,8 +800,8 @@ export function createApiApp(): express.Express {
           elapsedMs: Date.now() - requestStartedAt,
         }));
         res.json({
-          answer: formatDeterministicAnalystAnswer(deterministicFallback.answer),
-          structured: deterministicFallback.answer,
+          answer: formatUnavailableAnalystAnswer(deterministicFallback.answer),
+          structured: { ...deterministicFallback.answer, directAnswer: AI_ANALYST_UNAVAILABLE_NOTICE + '\n\n' + deterministicFallback.answer.directAnswer },
           meta: deterministicFallback.meta,
           analysisSource: 'deterministic',
         });

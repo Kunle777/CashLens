@@ -4,9 +4,8 @@ import { truncateAnalystProseToSentence } from './analystGrounding.ts';
 
 export const DEFAULT_GEMINI_MODEL = 'gemini-4-hydrogen';
 export const DEFAULT_FALLBACK_MODEL = 'gemini-3.1-flash-lite';
-export const DEFAULT_ANALYST_ROUTINE_MODEL = 'gemini-3.1-flash-lite';
-export const DEFAULT_ANALYST_INTERMEDIATE_MODEL = 'gemini-3.5-flash';
-export const DEFAULT_ANALYST_ADVANCED_MODEL = 'gemini-3.8-flash';
+/** The only model the Analyst may use. Every request category shares this model; the Analyst has no fallback model. */
+export const ANALYST_MODEL = 'gemini-3.1-flash-lite';
 export const DEFAULT_ATTEMPT_TIMEOUT_MS = 9500;
 export const DEFAULT_TOTAL_DEADLINE_MS = 22000;
 
@@ -264,12 +263,6 @@ export interface GeminiRuntimeConfig {
   totalDeadlineMs: number;
 }
 
-export interface AnalystModelConfig {
-  routineModel: string;
-  intermediateModel: string;
-  advancedModel: string;
-}
-
 const VALID_GEMINI_MODEL_PATTERN = /^gemini-[a-z0-9.-]{2,60}$/i;
 const LEGACY_OVERRIDDEN_MODELS = new Set([
   'gemini-4-argon',
@@ -331,21 +324,6 @@ export function getGeminiConfig(env: NodeJS.ProcessEnv = process.env): GeminiRun
     attemptTimeoutMs,
     totalDeadlineMs,
   };
-}
-
-/** Analyst-specific tier IDs; other AI operations retain their existing model configuration. */
-export function getAnalystModelConfig(env: NodeJS.ProcessEnv = process.env): AnalystModelConfig {
-  const routineModel = sanitizeGeminiModelId(env.GEMINI_ANALYST_ROUTINE_MODEL, DEFAULT_ANALYST_ROUTINE_MODEL);
-  const configuredIntermediate = sanitizeGeminiModelId(env.GEMINI_ANALYST_INTERMEDIATE_MODEL, DEFAULT_ANALYST_INTERMEDIATE_MODEL);
-  const intermediateModel = configuredIntermediate !== routineModel
-    ? configuredIntermediate
-    : [DEFAULT_ANALYST_INTERMEDIATE_MODEL, DEFAULT_ANALYST_ADVANCED_MODEL].find((model) => model !== routineModel)!;
-  const configuredAdvanced = sanitizeGeminiModelId(env.GEMINI_ANALYST_ADVANCED_MODEL, DEFAULT_ANALYST_ADVANCED_MODEL);
-  const advancedModel = new Set([routineModel, intermediateModel]).has(configuredAdvanced)
-    ? [DEFAULT_ANALYST_ADVANCED_MODEL, DEFAULT_ANALYST_INTERMEDIATE_MODEL, DEFAULT_ANALYST_ROUTINE_MODEL]
-      .find((model) => !new Set([routineModel, intermediateModel]).has(model)) || DEFAULT_ANALYST_ADVANCED_MODEL
-    : configuredAdvanced;
-  return { routineModel, intermediateModel, advancedModel };
 }
 
 export const DEFAULT_ANALYST_ROUTINE_MAX_OUTPUT_TOKENS = 1600;
@@ -1014,5 +992,41 @@ export async function executeGeminiWithFallback<T>(
       );
       throw new GeminiExecutionError(primaryFailure, fallbackFailure);
     }
+  }
+}
+
+export interface GeminiSingleAttemptResult<T> {
+  result: T;
+  modelUsed: string;
+  configuredModel: string;
+}
+
+/**
+ * Runs exactly one Gemini provider attempt with no retries and no fallback
+ * model. Used by the single-model Analyst path: any failure surfaces to the
+ * caller, which serves the deterministic financial response instead.
+ */
+export async function executeGeminiOnce<T>(
+  runForModel: (modelName: string, signal: AbortSignal) => Promise<T>,
+  model: string,
+  retryOptions: RetryExecutionOptions = {}
+): Promise<GeminiSingleAttemptResult<T>> {
+  const operation = retryOptions.operation ?? 'gemini-request';
+  const logger: GeminiLogger = retryOptions.logger ?? console;
+  try {
+    const result = await executeWithRetry((signal) => runForModel(model, signal), {
+      ...retryOptions,
+      maxRetries: 0,
+      retryTimeouts: false,
+      fallbackReserveMs: 0,
+      modelName: model,
+    });
+    return { result, modelUsed: model, configuredModel: model };
+  } catch (err) {
+    const classified = classifyGeminiError(err);
+    logger.warn(
+      '[Gemini] Single attempt failed without retry (' + operation + '): model=' + model + ', code=' + classified.code + ', category=' + classified.category + ', status=' + classified.status + '.',
+    );
+    throw err;
   }
 }

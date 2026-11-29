@@ -6,12 +6,11 @@ import {
   createChatMessageConfig,
   DEFAULT_FALLBACK_MODEL,
   DEFAULT_GEMINI_MODEL,
-  DEFAULT_ANALYST_ROUTINE_MODEL,
-  DEFAULT_ANALYST_INTERMEDIATE_MODEL,
-  DEFAULT_ANALYST_ADVANCED_MODEL,
+  ANALYST_MODEL,
   GeminiStructuredResponseError,
   executeGeminiWithFallback,
-  getAnalystModelConfig,
+  executeGeminiOnce,
+  GeminiRequestTimeoutError,
   executeWithRetry,
   GeminiExecutionError,
   getGeminiConfig,
@@ -26,7 +25,7 @@ import {
   createAttemptMetadataHolder,
   resolveAttemptDiagnosticMetadata,
 } from '../geminiClient';
-import { routeAnalystModel } from '../analystModelRouter.ts';
+import { classifyAnalystTier } from '../analystModelRouter.ts';
 
 test('chat message config preserves system instruction and uses SDK JSON schema output config', () => {
   const controller = new AbortController();
@@ -570,84 +569,88 @@ test('real Google 429 free_tier_requests error containing billing boilerplate tr
   assert.deepEqual(bothQuotaCalls, ['gemini-4-hydrogen', 'gemini-3.1-flash-lite']);
 });
 
-const analystModelTiers = {
-  routineModel: DEFAULT_ANALYST_ROUTINE_MODEL,
-  intermediateModel: DEFAULT_ANALYST_INTERMEDIATE_MODEL,
-  advancedModel: DEFAULT_ANALYST_ADVANCED_MODEL,
-};
 const analystEvidenceIds = [
   'cash_collections.current', 'invoice_sales.current', 'expenses_paid.current',
   'receivables.total', 'payables.total', 'closing_cash.current',
 ];
 
-test('Analyst router selects routine, intermediate and advanced tiers with their prescribed fallbacks', () => {
-  const routine = routeAnalystModel({ question: 'How much did I collect?', intent: 'sales_and_collections', models: analystModelTiers, availableMetricIds: analystEvidenceIds });
-  assert.deepEqual([routine.tier, routine.selectedModel, routine.fallbackModel], ['routine', DEFAULT_ANALYST_ROUTINE_MODEL, DEFAULT_ANALYST_INTERMEDIATE_MODEL]);
-  const intermediate = routeAnalystModel({ question: 'Why is my cash position reducing?', intent: 'cash_flow', models: analystModelTiers, availableMetricIds: analystEvidenceIds });
-  assert.deepEqual([intermediate.tier, intermediate.selectedModel, intermediate.fallbackModel], ['intermediate', DEFAULT_ANALYST_INTERMEDIATE_MODEL, DEFAULT_ANALYST_ADVANCED_MODEL]);
-  const advanced = routeAnalystModel({
+test('Analyst tier classifier assigns routine, intermediate and advanced tiers with reasons', () => {
+  const routine = classifyAnalystTier({ question: 'How much did I collect?', intent: 'sales_and_collections', availableMetricIds: analystEvidenceIds });
+  assert.deepEqual([routine.tier, routine.reason], ['routine', 'routine_lookup']);
+  const intermediate = classifyAnalystTier({ question: 'Why is my cash position reducing?', intent: 'cash_flow', availableMetricIds: analystEvidenceIds });
+  assert.deepEqual([intermediate.tier, intermediate.reason], ['intermediate', 'reasoning_intent']);
+  const advanced = classifyAnalystTier({
     question: 'Investigate how cash flow, receivables and supplier obligations changed across the last two periods.',
-    intent: 'cash_flow', models: analystModelTiers, availableMetricIds: analystEvidenceIds,
+    intent: 'cash_flow', availableMetricIds: analystEvidenceIds,
   });
-  assert.deepEqual([advanced.tier, advanced.selectedModel, advanced.fallbackModel], ['advanced', DEFAULT_ANALYST_ADVANCED_MODEL, DEFAULT_ANALYST_INTERMEDIATE_MODEL]);
+  assert.deepEqual([advanced.tier, advanced.reason], ['advanced', 'multi_period']);
 });
 
-test('short recommendations inherit previous topic and route to intermediate tier', () => {
-  const route = routeAnalystModel({
+test('short recommendations inherit previous topic and classify to intermediate tier', () => {
+  const route = classifyAnalystTier({
     question: 'How can I improve this?', resolvedQuestion: 'Give practical ways to improve cash flow.',
     intent: 'recommendations', history: [{ role: 'user', text: 'Why is my cash position reducing?' }],
-    models: analystModelTiers, availableMetricIds: analystEvidenceIds,
+    availableMetricIds: analystEvidenceIds,
   });
   assert.equal(route.tier, 'intermediate');
-  assert.equal(route.selectedModel, DEFAULT_ANALYST_INTERMEDIATE_MODEL);
+  assert.equal(route.reason, 'reasoning_intent');
 });
 
-test('Analyst tier configuration uses candidate defaults and safely corrects invalid or duplicate IDs', () => {
-  assert.deepEqual(getAnalystModelConfig({}), analystModelTiers);
-  assert.deepEqual(getAnalystModelConfig({
-    GEMINI_ANALYST_ROUTINE_MODEL: DEFAULT_ANALYST_ROUTINE_MODEL,
-    GEMINI_ANALYST_INTERMEDIATE_MODEL: 'not a model',
-    GEMINI_ANALYST_ADVANCED_MODEL: DEFAULT_ANALYST_ROUTINE_MODEL,
-  }), analystModelTiers);
+test('Analyst uses gemini-3.1-flash-lite as its only model', () => {
+  assert.equal(ANALYST_MODEL, 'gemini-3.1-flash-lite');
 });
 
-test('routed execution makes at most two attempts, reuses the same evidence and reports fallback success', async () => {
-  const route = routeAnalystModel({ question: 'How much did I collect?', intent: 'sales_and_collections', models: analystModelTiers, availableMetricIds: analystEvidenceIds });
-  const config = {
-    ...getGeminiConfig({}), defaultModel: route.selectedModel, fallbackModel: route.fallbackModel,
-    maxRetries: 3, attemptTimeoutMs: 500, totalDeadlineMs: 2000,
-  };
-  const authorizedEvidence = Object.freeze({ metricId: 'cash_collections.current', value: 'NGN 600', periodStartDate: '2026-11-01', periodEndDate: '2026-11-24' });
+test('single-attempt execution makes exactly one provider attempt and surfaces the original failure', async () => {
   const attempts: string[] = [];
-  const passedEvidence: object[] = [];
-  const result = await executeGeminiWithFallback(async (model) => {
+  const result = await executeGeminiOnce(async (model) => {
     attempts.push(model);
-    passedEvidence.push(authorizedEvidence);
-    if (attempts.length === 1) throw new GeminiStructuredResponseError('malformed_json');
-    return 'grounded fallback answer';
-  }, config, { maxRetries: 0, retryTimeouts: false, operation: 'analyst' });
-  assert.deepEqual(attempts, [DEFAULT_ANALYST_ROUTINE_MODEL, DEFAULT_ANALYST_INTERMEDIATE_MODEL]);
-  assert.equal(attempts.length, 2);
-  assert.equal(passedEvidence[0], passedEvidence[1]);
-  assert.equal(result.usedFallback, true);
-  assert.equal(result.modelUsed, DEFAULT_ANALYST_INTERMEDIATE_MODEL);
-  assert.equal(result.result, 'grounded fallback answer');
-});
-
-test('invalid, grounding-failed and blocked responses each permit only one valid fallback attempt', async () => {
+    return 'grounded answer';
+  }, ANALYST_MODEL, 
+{ operation: 'analyst', logger: { info: () => {}, warn: () => {}, error: () => {} } }
+);
+  assert.deepEqual(attempts, [ANALYST_MODEL]);
+  assert.equal(result.modelUsed, ANALYST_MODEL);
+  assert.equal(result.configuredModel, ANALYST_MODEL);
+  assert.equal(result.result, 'grounded answer');
   for (const reason of ['malformed_json', 'grounding_validation_failed', 'provider_blocked_response'] as const) {
     const calls: string[] = [];
-    const result = await executeGeminiWithFallback(async (model) => {
-      calls.push(model);
-      if (calls.length === 1) throw new GeminiStructuredResponseError(reason);
-      return 'independently constructed fallback';
-    }, {
-      ...getGeminiConfig({}), defaultModel: analystModelTiers.intermediateModel,
-      fallbackModel: analystModelTiers.advancedModel, maxRetries: 2,
-    }, { maxRetries: 0, operation: 'analyst', retryTimeouts: false });
-    assert.deepEqual(calls, [analystModelTiers.intermediateModel, analystModelTiers.advancedModel]);
-    assert.equal(result.result, 'independently constructed fallback');
-    assert.equal(result.usedFallback, true);
+    await assert.rejects(
+      () => executeGeminiOnce(async (model) => {
+        calls.push(model);
+        throw new GeminiStructuredResponseError(reason);
+      }, ANALYST_MODEL, 
+{ operation: 'analyst', logger: { info: () => {}, warn: () => {}, error: () => {} } }
+),
+      (error: unknown) => error instanceof GeminiStructuredResponseError && error.reason === reason
+    );
+    assert.deepEqual(calls, [ANALYST_MODEL]);
+  }
+});
+
+test('single-attempt execution never retries or falls back on 429, 503 or timeout failures', async () => {
+  const failures = [
+    new Error('429 RESOURCE_EXHAUSTED: Quota exceeded for free_tier_requests'),
+    new Error('503 UNAVAILABLE: model overloaded'),
+    new GeminiRequestTimeoutError('attempt timed out'),
+  ];
+  for (const failure of failures) {
+    const calls: string[] = [];
+    const events: Array<{ outcome: string; model: string }> = [];
+    await assert.rejects(
+      () => executeGeminiOnce(async (model) => {
+        calls.push(model);
+        throw failure;
+      }, ANALYST_MODEL, {
+        operation: 'analyst',
+        logger: { info: () => {}, warn: () => {}, error: () => {} },
+        onAttemptDiagnostic: (event) => { events.push(event); },
+      }),
+      (error: unknown) => error === failure
+    );
+    assert.deepEqual(calls, [ANALYST_MODEL]);
+    assert.equal(events.length, 1);
+    assert.equal(events[0].outcome, 'failure');
+    assert.equal(events[0].model, ANALYST_MODEL);
   }
 });
 
@@ -658,10 +661,10 @@ test('model-scoped quota skips retries and proceeds directly to the configured f
     if (calls.length === 1) throw new Error('429 RESOURCE_EXHAUSTED: Quota exceeded for free_tier_requests, model: gemini-3.5-flash');
     return 'fallback completed';
   }, {
-    ...getGeminiConfig({}), defaultModel: analystModelTiers.intermediateModel,
-    fallbackModel: analystModelTiers.advancedModel, maxRetries: 3,
-  }, { maxRetries: 0, operation: 'analyst' });
-  assert.deepEqual(calls, [analystModelTiers.intermediateModel, analystModelTiers.advancedModel]);
+    ...getGeminiConfig({}), defaultModel: 'gemini-3.5-flash',
+    fallbackModel: 'gemini-3.8-flash', maxRetries: 3,
+  }, { maxRetries: 0, operation: 'weekly-insight' });
+  assert.deepEqual(calls, ['gemini-3.5-flash', 'gemini-3.8-flash']);
   assert.equal(result.result, 'fallback completed');
 });
 test('thinking tokens are extracted independently from candidate output tokens', () => {
@@ -771,50 +774,46 @@ test('a fallback timeout never inherits the previous attempt provider metadata',
   assert.equal(events[1].failureCategory, 'transient_unavailable');
   assert.equal(events[1].providerMetadata, undefined);
 });
-test('comparison questions route to at least the intermediate tier while lookups stay routine', () => {
-  const routine = routeAnalystModel({ question: 'Show my receivables.', intent: 'receivables', models: analystModelTiers, availableMetricIds: analystEvidenceIds });
+test('comparison questions classify to at least the intermediate tier while lookups stay routine', () => {
+  const routine = classifyAnalystTier({ question: 'Show my receivables.', intent: 'receivables', availableMetricIds: analystEvidenceIds });
   assert.equal(routine.tier, 'routine');
-  const comparison = routeAnalystModel({ question: 'Compare income and expenses.', intent: 'comparison', models: analystModelTiers, availableMetricIds: analystEvidenceIds });
+  const comparison = classifyAnalystTier({ question: 'Compare income and expenses.', intent: 'comparison', availableMetricIds: analystEvidenceIds });
   assert.equal(comparison.tier, 'intermediate');
-  assert.equal(comparison.selectedModel, DEFAULT_ANALYST_INTERMEDIATE_MODEL);
-  const monthCompare = routeAnalystModel({ question: 'Compare this month with last month.', intent: 'comparison', models: analystModelTiers, availableMetricIds: analystEvidenceIds });
+  assert.equal(comparison.reason, 'reasoning_intent');
+  const monthCompare = classifyAnalystTier({ question: 'Compare this month with last month.', intent: 'comparison', availableMetricIds: analystEvidenceIds });
   assert.equal(monthCompare.tier, 'advanced');
   assert.equal(monthCompare.reason, 'multi_period');
-  const advancedCompare = routeAnalystModel({
+  const advancedCompare = classifyAnalystTier({
     question: 'Investigate how cash flow, receivables and supplier obligations changed across the last two periods.',
-    intent: 'comparison', models: analystModelTiers, availableMetricIds: analystEvidenceIds,
+    intent: 'comparison', availableMetricIds: analystEvidenceIds,
   });
   assert.equal(advancedCompare.tier, 'advanced');
 });
 
-test('grounding rejections carry an independent per-attempt reason code', async () => {
+test('single-attempt grounding rejections carry the exact reason code on the only diagnostic event', async () => {
   const events: Array<{ model: string; outcome: string; failureReasonCode?: string; groundingReasonCode?: string }> = [];
   await assert.rejects(
-    () => executeGeminiWithFallback(
-      async (model) => {
-        if (model === 'gemini-3.1-flash-lite') {
-          throw new GeminiStructuredResponseError('grounding_validation_failed', {
-            modelVersion: 'gemini-3.1-flash-lite', candidateCount: 1, responseTokenCount: 120,
-          }, 'ungrounded_percentage');
-        }
-        throw new Error('503 UNAVAILABLE: model overloaded');
+    () => executeGeminiOnce(
+      async (_model) => {
+        throw new GeminiStructuredResponseError('grounding_validation_failed', {
+          modelVersion: 'gemini-3.1-flash-lite', candidateCount: 1, responseTokenCount: 120,
+        }, 'ungrounded_percentage');
       },
-      { ...getGeminiConfig({}), defaultModel: 'gemini-3.1-flash-lite', fallbackModel: 'gemini-3.5-flash', maxRetries: 0 },
+      ANALYST_MODEL,
       {
-        maxRetries: 0, operation: 'analyst', retryTimeouts: false,
+        operation: 'analyst',
         logger: { info: () => {}, warn: () => {}, error: () => {} },
         onAttemptDiagnostic: (event) => {
           events.push(event);
         },
       }
     ),
-    (error) => error instanceof GeminiExecutionError
+    (error: unknown) => error instanceof GeminiStructuredResponseError && error.reason === 'grounding_validation_failed'
   );
-  assert.equal(events.length, 2);
+  assert.equal(events.length, 1);
+  assert.equal(events[0].model, ANALYST_MODEL);
   assert.equal(events[0].failureReasonCode, 'grounding_validation_failed');
   assert.equal(events[0].groundingReasonCode, 'ungrounded_percentage');
-  assert.equal(events[1].model, 'gemini-3.5-flash');
-  assert.equal(events[1].groundingReasonCode, undefined);
 });
 
 test('Analyst parser keeps the full figure list for validation and truncates prose at sentence boundaries', () => {

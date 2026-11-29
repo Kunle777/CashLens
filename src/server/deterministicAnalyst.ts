@@ -432,6 +432,18 @@ export function buildDeterministicAnalystAnswer(
   };
 }
 
+/**
+ * Notice prefixed to every system-generated summary served in place of an AI
+ * answer, so a deterministic response can never read as Gemini-generated.
+ */
+export const AI_ANALYST_UNAVAILABLE_NOTICE =
+  'AI analysis is temporarily unavailable right now, so here is a system-generated summary from your recorded figures:';
+
+/** Renders the deterministic ledger summary with the AI-unavailable notice. */
+export function formatUnavailableAnalystAnswer(answer: AnalystStructuredAnswer): string {
+  return [AI_ANALYST_UNAVAILABLE_NOTICE, formatDeterministicAnalystAnswer(answer)].filter(Boolean).join('\n\n');
+}
+
 export function formatDeterministicAnalystAnswer(answer: AnalystStructuredAnswer): string {
   return [answer.directAnswer, answer.explanation].filter(Boolean).join('\n\n');
 }

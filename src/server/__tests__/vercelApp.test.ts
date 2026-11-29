@@ -7,9 +7,8 @@ import { createApiApp, formatAnalystConversationContext, isAnalystResponseGround
 import { buildAnalystMetricEvidence, normalizeGroundedAnalystEvidence, truncateAnalystProseToSentence, validateAnalystResponseGrounding } from '../analystGrounding.ts';
 import { buildAnalystPromptPack, measurePromptPackBytes, resolvePromptFocus } from '../analystPromptContext.ts';
 import { buildQuestionFinancialContext, retrieveScopedBusinessLedger } from '../financialContextService.ts';
-import { routeAnalystModel } from '../analystModelRouter.ts';
-import { getAnalystModelConfig } from '../geminiClient.ts';
-import { classifyAnalystIntent, isAmbiguousAnalystFollowUp, resolveAnalystQuestion } from '../deterministicAnalyst.ts';
+import { classifyAnalystTier } from '../analystModelRouter.ts';
+import { classifyAnalystIntent, formatUnavailableAnalystAnswer, isAmbiguousAnalystFollowUp, resolveAnalystQuestion } from '../deterministicAnalyst.ts';
 
 async function withTestServer(
   fn: (baseUrl: string) => Promise<void>
@@ -362,14 +361,14 @@ async function buildPromptPackFor(question: string, history: Array<{ role: 'user
   const contextQuestion = resolveAnalystQuestion(question.trim(), safeHistory);
   const { scopedContext } = buildQuestionFinancialContext({ ledger, question: contextQuestion, selectedPeriod: '30d' });
   const metricEvidence = buildAnalystMetricEvidence(scopedContext);
-  const route = routeAnalystModel({
+  const classification = classifyAnalystTier({
     question: question.trim(), resolvedQuestion: contextQuestion, intent, history: safeHistory,
-    availableMetricIds: metricEvidence.map((item) => item.metricId), models: getAnalystModelConfig({}),
+    availableMetricIds: metricEvidence.map((item) => item.metricId),
   });
-  const pack = buildAnalystPromptPack({ scopedContext, metricEvidence, tier: route.tier, question: contextQuestion });
+  const pack = buildAnalystPromptPack({ scopedContext, metricEvidence, tier: classification.tier, question: contextQuestion });
   const legacyBytes = Buffer.byteLength(JSON.stringify(scopedContext, null, 2), 'utf8')
     + Buffer.byteLength(JSON.stringify(metricEvidence), 'utf8');
-  return { route, pack, scopedContext, metricEvidence, legacyBytes, packedBytes: measurePromptPackBytes(pack) };
+  return { classification, pack, scopedContext, metricEvidence, legacyBytes, packedBytes: measurePromptPackBytes(pack) };
 }
 
 test('narrow prompt focus does not expand a bare cash question into every section', () => {
@@ -386,8 +385,8 @@ test('narrow prompt focus does not expand a bare cash question into every sectio
 });
 
 test('routine brief is compact yet keeps required evidence and discloses omissions', async () => {
-  const { route, pack, metricEvidence, legacyBytes, packedBytes } = await buildPromptPackFor('How much did I collect?');
-  assert.equal(route.tier, 'routine');
+  const { classification, pack, metricEvidence, legacyBytes, packedBytes } = await buildPromptPackFor('How much did I collect?');
+  assert.equal(classification.tier, 'routine');
   assert.ok(packedBytes < legacyBytes * 0.6, `routine ${packedBytes}b not < 60% of legacy ${legacyBytes}b`);
   assert.ok('coreCashMetrics' in pack.promptContext);
   assert.ok(pack.promptMetrics.some((item) => item.metricId === 'cash_collections.current'));
@@ -404,8 +403,8 @@ test('routine brief is compact yet keeps required evidence and discloses omissio
 });
 
 test('intermediate brief keeps comparisons and cash-supporting snapshots', async () => {
-  const { route, pack, legacyBytes, packedBytes } = await buildPromptPackFor('Why is my cash position reducing?');
-  assert.equal(route.tier, 'intermediate');
+  const { classification, pack, legacyBytes, packedBytes } = await buildPromptPackFor('Why is my cash position reducing?');
+  assert.equal(classification.tier, 'intermediate');
   assert.ok(packedBytes < legacyBytes * 0.8, `intermediate ${packedBytes}b not < 80% of legacy ${legacyBytes}b`);
   assert.ok('periodOverPeriodComparison' in pack.promptContext);
   assert.ok('openCustomerReceivables' in pack.promptContext);
@@ -414,10 +413,10 @@ test('intermediate brief keeps comparisons and cash-supporting snapshots', async
 });
 
 test('advanced brief keeps every evidence group with consistent omitted counts', async () => {
-  const { route, pack, scopedContext, legacyBytes, packedBytes } = await buildPromptPackFor(
+  const { classification, pack, scopedContext, legacyBytes, packedBytes } = await buildPromptPackFor(
     'Investigate how cash flow, receivables and supplier obligations interact across the last two reporting periods.'
   );
-  assert.equal(route.tier, 'advanced');
+  assert.equal(classification.tier, 'advanced');
   assert.ok(packedBytes < legacyBytes * 0.85, `advanced ${packedBytes}b not < 85% of legacy ${legacyBytes}b`);
   for (const key of ['expenseBreakdownAndEvidence', 'incomeBreakdownAndEvidence', 'periodOverPeriodComparison', 'categoryTotals', 'openCustomerReceivables', 'openSupplierPayables']) {
     assert.ok(key in pack.promptContext, `advanced brief missing ${key}`);
@@ -754,4 +753,36 @@ test('sentence-boundary truncation never splits a monetary claim', () => {
   assert.equal(truncateAnalystProseToSentence('Value is 77.8% today ' + 'z'.repeat(900), 100), 'Value is 77.8% today');
   // A single over-long token still respects the size limit.
   assert.equal(truncateAnalystProseToSentence('z'.repeat(1000), 100), 'z'.repeat(100));
+});
+
+test('unavailable formatter prefixes the deterministic summary with the AI notice', () => {
+  const text = formatUnavailableAnalystAnswer(answer('Cash collected was NGN 600.', [figure('cash_collections.current', 'NGN 600')]));
+  assert.match(text, /temporarily unavailable/);
+  assert.match(text, /system-generated summary/);
+  assert.match(text, /Cash collected was NGN 600/);
+});
+
+test('Analyst deterministic fallback tells the user AI analysis is temporarily unavailable', async () => {
+  const previousKey = process.env.GEMINI_API_KEY;
+  delete process.env.GEMINI_API_KEY;
+  try {
+    await withTestServer(async (baseUrl) => {
+      const response = await fetch(`${baseUrl}/api/ai/analyst`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ businessId: 'demo-zaria-wholesale', selectedPeriod: '30d', question: 'How much cash did I collect?' }),
+      });
+      assert.equal(response.status, 200);
+      const body = await response.json() as { analysisSource: string; answer: string; structured: { directAnswer: string } };
+      assert.equal(body.analysisSource, 'deterministic');
+      assert.match(body.answer, /AI analysis is temporarily unavailable/);
+      assert.match(body.answer, /system-generated summary/);
+      assert.match(body.answer, /collected .* in cash/);
+      assert.match(body.structured.directAnswer, /AI analysis is temporarily unavailable/);
+      assert.match(body.structured.directAnswer, /collected/);
+    });
+  } finally {
+    if (previousKey === undefined) delete process.env.GEMINI_API_KEY;
+    else process.env.GEMINI_API_KEY = previousKey;
+  }
 });

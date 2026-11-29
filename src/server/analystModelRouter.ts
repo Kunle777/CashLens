@@ -1,12 +1,9 @@
-import type { AnalystModelConfig } from './geminiClient.ts';
 import type { AnalystConversationIntent } from './deterministicAnalyst.ts';
 
 export type AnalystModelTier = 'routine' | 'intermediate' | 'advanced';
 
-export interface AnalystModelRoute {
+export interface AnalystTierClassification {
   tier: AnalystModelTier;
-  selectedModel: string;
-  fallbackModel: string;
   reason: 'multi_period' | 'multi_factor' | 'reasoning_intent' | 'routine_lookup';
 }
 
@@ -22,15 +19,19 @@ function evidenceGroups(metricIds: string[]): Set<string> {
   return groups;
 }
 
-/** Routes locally from the question, resolved intent/history and currently available evidence. */
-export function routeAnalystModel(input: {
+/**
+ * Classifies an Analyst request into a prompt-sizing tier from the question,
+ * resolved intent/history and currently available evidence. Tiers size the
+ * prompt brief and output budget only; every tier uses ANALYST_MODEL and the
+ * Analyst never selects or falls back to another model.
+ */
+export function classifyAnalystTier(input: {
   question: string;
   resolvedQuestion?: string;
   intent: AnalystConversationIntent;
   history?: Array<{ role: 'user' | 'model'; text: string }>;
   availableMetricIds?: string[];
-  models: AnalystModelConfig;
-}): AnalystModelRoute {
+}): AnalystTierClassification {
   const question = `${input.question} ${input.resolvedQuestion || ''} ${(input.history || [])
     .filter((turn) => turn.role === 'user').slice(-3).map((turn) => turn.text).join(' ')}`.toLowerCase();
   const groups = evidenceGroups(input.availableMetricIds || []);
@@ -44,10 +45,7 @@ export function routeAnalystModel(input: {
   ].filter((pattern) => pattern.test(question)).length;
   const multiFactor = namedFactors >= 3 && /\b(?:investigate|analyse|analyze|explain|why|relationship|interact|while|although|and)\b/i.test(question);
   if ((multiPeriod || multiFactor) && groups.size >= 2) {
-    return {
-      tier: 'advanced', selectedModel: input.models.advancedModel, fallbackModel: input.models.intermediateModel,
-      reason: multiPeriod ? 'multi_period' : 'multi_factor',
-    };
+    return { tier: 'advanced', reason: multiPeriod ? 'multi_period' : 'multi_factor' };
   }
 
   const inheritedIntent = input.intent === 'general' || input.intent === 'clarification'
@@ -57,13 +55,7 @@ export function routeAnalystModel(input: {
     /why is my cash|compare (?:my )?(?:income|sales|expenses)|relationship between|how can i improve collections/i.test(question) ||
     /cash flow|reducing even though|improve collections/i.test(inheritedIntent);
   if (needsReasoning) {
-    return {
-      tier: 'intermediate', selectedModel: input.models.intermediateModel, fallbackModel: input.models.advancedModel,
-      reason: 'reasoning_intent',
-    };
+    return { tier: 'intermediate', reason: 'reasoning_intent' };
   }
-  return {
-    tier: 'routine', selectedModel: input.models.routineModel, fallbackModel: input.models.intermediateModel,
-    reason: 'routine_lookup',
-  };
+  return { tier: 'routine', reason: 'routine_lookup' };
 }

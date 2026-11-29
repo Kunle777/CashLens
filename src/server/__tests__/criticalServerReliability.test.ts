@@ -267,7 +267,7 @@ test('Server Gemini deadline aborts hung calls cleanly with 504 timeout and caps
           totalDeadlineMs: 140,
         },
         {
-          operation: 'analyst',
+          operation: 'shared-fallback-path',
           logger: { info: () => {}, warn: () => {}, error: () => {} },
         }
       ),
